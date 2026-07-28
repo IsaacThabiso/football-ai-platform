@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Leagues - Football AI{% endblock %}
+{% block content %}
+<h1>League Registry</h1>
+<p class="muted">
+    {% for c in counts %}Tier {{ c.tier }}: {{ c.c }}&nbsp;&nbsp;{% endfor %}
+</p>
+
+<form method="get" style="display:flex; gap:0.5rem; margin-bottom:1rem;">
+    <input type="text" name="q" value="{{ q }}" placeholder="Search country or league...">
+    <select name="tier" onchange="this.form.submit()">
+        <option value="">All tiers</option>
+        {% for t in [1,2,3,4] %}<option value="{{ t }}" {{ 'selected' if active_tier == t|string else '' }}>Tier {{ t }}</option>{% endfor %}
+    </select>
+    <button type="submit">Filter</button>
+</form>
+
+<table>
+    <thead><tr><th>Country</th><th>League</th><th>Tier</th><th>Category</th><th>Coverage</th><th>Matches ingested</th></tr></thead>
+    <tbody>
+        {% for r in rows %}
+        <tr>
+            <td>{{ r.country }}</td>
+            <td>{{ r.display_name.split(': ', 1)[-1] }} {% if not r.is_active %}<span class="badge warn">needs review</span>{% endif %}</td>
+            <td>{{ r.tier }}</td>
+            <td class="muted">{{ r.category }}{% if r.gender == 'women' %} / women{% endif %}{% if r.age_group != 'senior' %} / {{ r.age_group }}{% endif %}</td>
+            <td>
+                {% if r.coverage_status == 'covered' %}<span class="badge good">covered</span>
+                {% elif r.coverage_status == 'no_data_found' %}<span class="badge bad">no data found</span>
+                {% else %}<span class="badge warn">not yet attempted</span>{% endif %}
+            </td>
+            <td>{{ r.match_count }}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}

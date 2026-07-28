@@ -1,0 +1,217 @@
+"""Job function definitions. Only job_generate_predictions writes to
+`predictions` / `player_goal_predictions` / `standings_mismatches` - Flask
+routes are read-only against these tables (see CLAUDE.md)."""
+
+import logging
+
+from core.db import get_connection
+from features.team_features import build_match_features
+from ingestion.corners_ingestion import ingest_corners_for_finished_matches
+from ingestion.fixtures_ingestion import ingest_tier1_tier2_fixtures
+from ingestion.league_rotation import run_rotation
+from ingestion.odds_ingestion import ingest_bzzoiro_odds, ingest_the_odds_api
+from ingestion.player_stats_ingestion import ingest_player_stats_for_recent_finished_matches
+from ingestion.results_ingestion import ingest_recent_results
+from ingestion.squads_ingestion import ingest_squads_for_upcoming_teams
+from ingestion.standings_ingestion import ingest_standings_for_tier
+from models.base_market_model import MarketModel
+from models.goalscorer_model import (
+    poisson_prob_at_least,
+    predict_match_goalscorers,
+    store_goalscorer_predictions,
+    team_expected_goals,
+)
+from models.market_registry import registry as market_registry
+from models.standings_mismatch import scan_all_leagues
+from models.trainer import train_all_markets
+
+logger = logging.getLogger(__name__)
+
+PREDICTION_LOOKAHEAD_DAYS = 14
+MODEL_VERSION = "v1"
+POISSON_MODEL_VERSION = "poisson_baseline_v1"
+
+
+def job_ingest_tier1_tier2_fixtures():
+    logger.info(f"fixtures: {ingest_tier1_tier2_fixtures()}")
+
+
+def job_rotate_tier3_tier4():
+    logger.info(f"rotation tier3: {run_rotation(tier=3, budget=40)}")
+    logger.info(f"rotation tier4: {run_rotation(tier=4, budget=10)}")
+
+
+def job_update_results():
+    logger.info(f"results: {ingest_recent_results()}")
+
+
+def job_ingest_corners():
+    logger.info(f"corners: {ingest_corners_for_finished_matches()}")
+
+
+def job_ingest_odds():
+    logger.info(f"odds: the_odds_api={ingest_the_odds_api()}, bzzoiro={ingest_bzzoiro_odds()}")
+
+
+def job_refresh_standings_tier1():
+    results = ingest_standings_for_tier(tier=1)
+    logger.info(f"standings tier1: {results}")
+
+
+def job_refresh_standings_tier2():
+    results = ingest_standings_for_tier(tier=2)
+    logger.info(f"standings tier2: {results}")
+
+
+def job_run_standings_mismatch_scan():
+    conn = get_connection()
+    try:
+        logger.info(f"mismatch scan: {scan_all_leagues(conn)}")
+    finally:
+        conn.close()
+
+
+def job_ingest_squads_and_player_stats():
+    logger.info(f"squads: {ingest_squads_for_upcoming_teams()}")
+    logger.info(f"player_stats: {ingest_player_stats_for_recent_finished_matches()}")
+
+
+def job_retrain_models():
+    for result in train_all_markets():
+        logger.info(f"train: {result}")
+
+
+def job_test_provider_health():
+    import scripts.test_api_keys as diag
+    diag.main()
+
+
+def job_prune_logs():
+    from core.quota_tracker import prune_old_logs
+    n = prune_old_logs(days=35)
+    logger.info(f"pruned {n} old api_usage_log rows")
+
+
+_model_cache: dict[str, MarketModel | None] = {}
+
+
+def _load_model(market_name: str) -> MarketModel | None:
+    if market_name not in _model_cache:
+        try:
+            _model_cache[market_name] = MarketModel.load(market_name)
+        except FileNotFoundError:
+            _model_cache[market_name] = None
+    return _model_cache[market_name]
+
+
+def _predict_one_market(conn, match_id: int, market, features: dict, match_row) -> None:
+    model = _load_model(market.name)
+    if model is not None:
+        prob = model.predict_proba(features)
+        model_version = MODEL_VERSION
+    elif market.poisson_fallback:
+        lam_home = team_expected_goals(
+            conn, match_row["home_team_id"], match_row["away_team_id"], match_row["league_id"], match_row["match_date"]
+        )
+        lam_away = team_expected_goals(
+            conn, match_row["away_team_id"], match_row["home_team_id"], match_row["league_id"], match_row["match_date"]
+        )
+        p_home_10 = poisson_prob_at_least(lam_home, 10)
+        p_away_10 = poisson_prob_at_least(lam_away, 10)
+        if market.name == "team_10plus":
+            prob = 1 - (1 - p_home_10) * (1 - p_away_10)
+        elif market.name == "both_10plus":
+            prob = p_home_10 * p_away_10
+        else:
+            return
+        model_version = POISSON_MODEL_VERSION
+    else:
+        return  # no trained model and no baseline defined - skip rather than guess
+
+    conn.execute(
+        "INSERT INTO predictions (match_id, market, model_name, model_version, predicted_probability) "
+        "VALUES (?,?,?,?,?) ON CONFLICT(match_id, market, model_version) DO UPDATE SET "
+        "predicted_probability=excluded.predicted_probability, created_at=datetime('now')",
+        (match_id, market.name, market.name, model_version, prob),
+    )
+
+
+def job_generate_predictions():
+    """The only writer of predictions/player_goal_predictions - never a Flask route."""
+    conn = get_connection()
+    _model_cache.clear()
+    n_matches = 0
+    try:
+        matches = conn.execute(
+            "SELECT id, home_team_id, away_team_id, league_id, match_date FROM matches "
+            "WHERE status='SCHEDULED' AND date(match_date) BETWEEN date('now') AND date('now', ?)",
+            (f"+{PREDICTION_LOOKAHEAD_DAYS} days",),
+        ).fetchall()
+
+        for match_row in matches:
+            match_id = match_row["id"]
+            try:
+                features = build_match_features(conn, match_id)
+            except Exception as e:
+                logger.warning(f"feature build failed for match {match_id}: {e}")
+                continue
+
+            for market in market_registry.all():
+                if market.requires_table == "corners":
+                    continue  # corners markets need corner features not yet in build_match_features
+                try:
+                    _predict_one_market(conn, match_id, market, features, match_row)
+                except Exception as e:
+                    logger.warning(f"prediction failed for match {match_id} market {market.name}: {e}")
+
+            try:
+                goalscorers = predict_match_goalscorers(conn, match_id)
+                if goalscorers:
+                    store_goalscorer_predictions(conn, match_id, goalscorers, model_version=MODEL_VERSION)
+            except Exception as e:
+                logger.warning(f"goalscorer prediction failed for match {match_id}: {e}")
+
+            n_matches += 1
+        conn.commit()
+    finally:
+        conn.close()
+    logger.info(f"generated predictions for {n_matches} matches")
+
+
+def job_settle_predictions():
+    conn = get_connection()
+    settled = 0
+    try:
+        unsettled = conn.execute(
+            "SELECT p.id, p.match_id, p.market, p.predicted_probability FROM predictions p "
+            "JOIN matches m ON m.id = p.match_id WHERE p.settled_at IS NULL AND m.status='FINISHED'"
+        ).fetchall()
+        for p in unsettled:
+            match = conn.execute(
+                "SELECT home_score, away_score FROM matches WHERE id=?", (p["match_id"],)
+            ).fetchone()
+            if match["home_score"] is None:
+                continue
+            corners = conn.execute(
+                "SELECT home_corners, away_corners FROM corners WHERE match_id=? AND is_validated=1 LIMIT 1",
+                (p["match_id"],),
+            ).fetchone()
+            market = market_registry.get(p["market"])
+            try:
+                actual = market.outcome(
+                    match["home_score"], match["away_score"],
+                    corners["home_corners"] if corners else None,
+                    corners["away_corners"] if corners else None,
+                )
+            except Exception:
+                continue
+            is_correct = int((p["predicted_probability"] >= 0.5) == actual)
+            conn.execute(
+                "UPDATE predictions SET actual_outcome=?, is_correct=?, settled_at=datetime('now') WHERE id=?",
+                (int(actual), is_correct, p["id"]),
+            )
+            settled += 1
+        conn.commit()
+    finally:
+        conn.close()
+    logger.info(f"settled {settled} predictions")

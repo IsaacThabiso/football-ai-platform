@@ -1,0 +1,117 @@
+"""Rolling-window quota tracking against the durable, restart-safe api_usage_log table.
+
+A call only counts once a real HTTP response (or timeout) comes back - callers
+must not call record_call() for connection failures that never reached the
+provider (DNS failure, connection refused), since those never consumed real
+quota. Windows are rolling (trailing N seconds from now), not calendar buckets,
+so we never have to guess a provider's exact reset time.
+"""
+
+import sqlite3
+import time
+
+from core.db import get_connection
+from core.provider_registry import Provider
+
+WINDOW_SECONDS = {"minute": 60, "hour": 3600, "day": 86400, "month": 2_592_000}
+
+
+def has_remaining_quota(provider: Provider, conn: sqlite3.Connection | None = None) -> bool:
+    if not provider.limits:
+        return True
+    own_conn = conn is None
+    conn = conn or get_connection()
+    try:
+        for limit in provider.limits:
+            seconds = WINDOW_SECONDS[limit.window]
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM api_usage_log "
+                "WHERE provider_name = ? AND called_at >= datetime('now', ?)",
+                (provider.name, f"-{seconds} seconds"),
+            ).fetchone()
+            if row["c"] >= limit.max_requests:
+                return False
+        return True
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def record_call(
+    provider_name: str,
+    capability: str | None = None,
+    status: str = "ok",
+    endpoint: str | None = None,
+    http_status: int | None = None,
+    latency_ms: float | None = None,
+    rate_limit_remaining_header: str | None = None,
+    error_message: str | None = None,
+    conn: sqlite3.Connection | None = None,
+) -> None:
+    own_conn = conn is None
+    conn = conn or get_connection()
+    try:
+        conn.execute(
+            "INSERT INTO api_usage_log "
+            "(provider_name, capability, endpoint, status, http_status, latency_ms, "
+            " rate_limit_remaining_header, error_message) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                provider_name,
+                capability,
+                endpoint,
+                status,
+                http_status,
+                latency_ms,
+                rate_limit_remaining_header,
+                error_message,
+            ),
+        )
+        conn.commit()
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def remaining_quota_summary(provider: Provider, conn: sqlite3.Connection | None = None) -> dict:
+    """Used-vs-max per configured window, for the /admin/providers page."""
+    own_conn = conn is None
+    conn = conn or get_connection()
+    try:
+        out = {}
+        for limit in provider.limits:
+            seconds = WINDOW_SECONDS[limit.window]
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM api_usage_log "
+                "WHERE provider_name = ? AND called_at >= datetime('now', ?)",
+                (provider.name, f"-{seconds} seconds"),
+            ).fetchone()
+            out[limit.window] = {"used": row["c"], "max": limit.max_requests}
+        return out
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def prune_old_logs(days: int = 35, conn: sqlite3.Connection | None = None) -> int:
+    own_conn = conn is None
+    conn = conn or get_connection()
+    try:
+        cur = conn.execute(
+            "DELETE FROM api_usage_log WHERE called_at < datetime('now', ?)", (f"-{days} days",)
+        )
+        conn.commit()
+        return cur.rowcount
+    finally:
+        if own_conn:
+            conn.close()
+
+
+class Timer:
+    """Small helper so callers get latency_ms without repeating time.monotonic() boilerplate."""
+
+    def __enter__(self):
+        self._start = time.monotonic()
+        return self
+
+    def __exit__(self, *exc):
+        self.elapsed_ms = (time.monotonic() - self._start) * 1000

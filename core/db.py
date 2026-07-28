@@ -1,0 +1,338 @@
+"""Single canonical schema for football.db. Nothing else creates or alters tables."""
+
+import sqlite3
+from pathlib import Path
+
+DB_PATH = Path(__file__).resolve().parent.parent / "football.db"
+
+SCHEMA = """
+-- ============================================================
+-- Registries: replaces 4 competing league-ID schemes with 1
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS leagues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    raw_name TEXT NOT NULL,
+    country TEXT NOT NULL,
+    name TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    normalized_key TEXT NOT NULL UNIQUE,
+    tier INTEGER NOT NULL DEFAULT 4,
+    gender TEXT NOT NULL DEFAULT 'unknown',
+    age_group TEXT NOT NULL DEFAULT 'senior',
+    category TEXT NOT NULL DEFAULT 'league',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    notes TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ============================================================
+-- Core entities (teams before anything that references teams)
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS teams (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    short_name TEXT,
+    country TEXT,
+    league_id INTEGER REFERENCES leagues(id)
+);
+
+CREATE TABLE IF NOT EXISTS league_provider_map (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    league_id INTEGER NOT NULL REFERENCES leagues(id),
+    provider_name TEXT NOT NULL,
+    provider_league_id TEXT NOT NULL,
+    confidence TEXT NOT NULL DEFAULT 'guessed',
+    last_verified_at TEXT,
+    UNIQUE(league_id, provider_name)
+);
+
+CREATE TABLE IF NOT EXISTS team_provider_map (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    team_id INTEGER NOT NULL REFERENCES teams(id),
+    provider_name TEXT NOT NULL,
+    provider_team_id TEXT NOT NULL,
+    confidence TEXT NOT NULL DEFAULT 'guessed',
+    last_verified_at TEXT,
+    UNIQUE(team_id, provider_name)
+);
+
+CREATE TABLE IF NOT EXISTS league_refresh_state (
+    league_id INTEGER PRIMARY KEY REFERENCES leagues(id),
+    last_fixtures_fetch_at TEXT,
+    last_results_fetch_at TEXT,
+    last_standings_fetch_at TEXT,
+    last_odds_fetch_at TEXT,
+    last_success_provider TEXT,
+    consecutive_empty_fetches INTEGER NOT NULL DEFAULT 0,
+    coverage_status TEXT NOT NULL DEFAULT 'unknown',
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS matches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    league_id INTEGER REFERENCES leagues(id),
+    season TEXT,
+    home_team_id INTEGER NOT NULL REFERENCES teams(id),
+    away_team_id INTEGER NOT NULL REFERENCES teams(id),
+    match_date TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'SCHEDULED',
+    home_score INTEGER,
+    away_score INTEGER,
+    home_score_ht INTEGER,
+    away_score_ht INTEGER,
+    primary_source TEXT,
+    raw_data TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS match_provider_map (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL REFERENCES matches(id),
+    provider_name TEXT NOT NULL,
+    provider_match_id TEXT NOT NULL,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(provider_name, provider_match_id)
+);
+
+CREATE TABLE IF NOT EXISTS standings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    league_id INTEGER NOT NULL REFERENCES leagues(id),
+    season TEXT,
+    team_id INTEGER NOT NULL REFERENCES teams(id),
+    rank INTEGER NOT NULL,
+    played INTEGER,
+    won INTEGER,
+    drawn INTEGER,
+    lost INTEGER,
+    goals_for INTEGER,
+    goals_against INTEGER,
+    goal_difference INTEGER,
+    points INTEGER,
+    form TEXT,
+    snapshot_date TEXT NOT NULL,
+    source_provider TEXT,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS players (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    normalized_name TEXT NOT NULL,
+    team_id INTEGER REFERENCES teams(id),
+    position TEXT,
+    date_of_birth TEXT,
+    nationality TEXT,
+    source_provider TEXT,
+    external_ids TEXT,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS player_match_stats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_id INTEGER NOT NULL REFERENCES players(id),
+    match_id INTEGER NOT NULL REFERENCES matches(id),
+    team_id INTEGER NOT NULL REFERENCES teams(id),
+    minutes_played INTEGER,
+    goals INTEGER NOT NULL DEFAULT 0,
+    assists INTEGER,
+    started INTEGER NOT NULL DEFAULT 0,
+    position TEXT,
+    source_provider TEXT,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(player_id, match_id)
+);
+
+-- Append-only time series: odds movement over time is itself a signal, so
+-- every fetch inserts a new row. "Current" odds = latest fetched_at per
+-- (match_id, bookmaker, market, selection).
+CREATE TABLE IF NOT EXISTS odds (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL REFERENCES matches(id),
+    bookmaker TEXT NOT NULL,
+    market TEXT NOT NULL,
+    selection TEXT NOT NULL,
+    odds_value REAL NOT NULL,
+    source_provider TEXT,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Reworked with an audit trail: a reading is only is_validated=1 when the
+-- match is FINISHED and not a 0-0 corruption artifact. Rejected candidates
+-- are still inserted (is_validated=0 + a note), never silently dropped.
+CREATE TABLE IF NOT EXISTS corners (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL REFERENCES matches(id),
+    home_corners INTEGER,
+    away_corners INTEGER,
+    source_provider TEXT,
+    is_validated INTEGER NOT NULL DEFAULT 0,
+    validation_notes TEXT,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(match_id, source_provider)
+);
+
+CREATE TABLE IF NOT EXISTS match_stats (
+    match_id INTEGER PRIMARY KEY REFERENCES matches(id),
+    possession_home INTEGER,
+    possession_away INTEGER,
+    shots_home INTEGER,
+    shots_away INTEGER,
+    shots_on_target_home INTEGER,
+    shots_on_target_away INTEGER,
+    fouls_home INTEGER,
+    fouls_away INTEGER,
+    yellow_cards_home INTEGER,
+    yellow_cards_away INTEGER,
+    red_cards_home INTEGER,
+    red_cards_away INTEGER,
+    source_provider TEXT,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS live_scores (
+    match_id INTEGER PRIMARY KEY REFERENCES matches(id),
+    home_score INTEGER,
+    away_score INTEGER,
+    status TEXT,
+    minute INTEGER,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- ============================================================
+-- Predictions. Only scheduler jobs write here - never a Flask route.
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS predictions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL REFERENCES matches(id),
+    market TEXT NOT NULL,
+    model_name TEXT,
+    model_version TEXT NOT NULL,
+    predicted_probability REAL NOT NULL,
+    confidence_score REAL,
+    explanation TEXT,
+    odds_probability REAL,
+    ensemble_probability REAL,
+    ensemble_label TEXT,
+    actual_outcome INTEGER,
+    is_correct INTEGER,
+    settled_at TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(match_id, market, model_version)
+);
+
+CREATE TABLE IF NOT EXISTS player_goal_predictions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL REFERENCES matches(id),
+    player_id INTEGER NOT NULL REFERENCES players(id),
+    team_id INTEGER NOT NULL REFERENCES teams(id),
+    lambda_expected_goals REAL,
+    probability_score REAL NOT NULL,
+    rank_in_match INTEGER,
+    model_version TEXT NOT NULL,
+    narrative_explanation TEXT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    actual_scored INTEGER,
+    settled_at TEXT,
+    UNIQUE(player_id, match_id, model_version)
+);
+
+CREATE TABLE IF NOT EXISTS standings_mismatches (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL REFERENCES matches(id),
+    league_id INTEGER NOT NULL REFERENCES leagues(id),
+    top_team_id INTEGER NOT NULL REFERENCES teams(id),
+    top_team_rank INTEGER NOT NULL,
+    bottom_team_id INTEGER NOT NULL REFERENCES teams(id),
+    bottom_team_rank INTEGER NOT NULL,
+    table_size INTEGER NOT NULL,
+    snapshot_date TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(match_id)
+);
+
+-- ============================================================
+-- Orchestration / quota tracking
+-- ============================================================
+
+CREATE TABLE IF NOT EXISTS api_usage_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    provider_name TEXT NOT NULL,
+    called_at TEXT NOT NULL DEFAULT (datetime('now')),
+    capability TEXT,
+    endpoint TEXT,
+    status TEXT NOT NULL,
+    http_status INTEGER,
+    latency_ms REAL,
+    rate_limit_remaining_header TEXT,
+    error_message TEXT
+);
+
+CREATE TABLE IF NOT EXISTS model_registry (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    market TEXT NOT NULL,
+    model_path TEXT,
+    trained_at TEXT NOT NULL DEFAULT (datetime('now')),
+    n_train INTEGER,
+    n_test INTEGER,
+    accuracy REAL,
+    brier_score REAL,
+    log_loss REAL,
+    roc_auc REAL,
+    is_active INTEGER NOT NULL DEFAULT 0,
+    notes TEXT
+);
+
+-- ============================================================
+-- Indexes
+-- ============================================================
+
+CREATE INDEX IF NOT EXISTS idx_matches_league_date ON matches(league_id, match_date);
+CREATE INDEX IF NOT EXISTS idx_matches_status_date ON matches(status, match_date);
+CREATE INDEX IF NOT EXISTS idx_matches_home_team ON matches(home_team_id);
+CREATE INDEX IF NOT EXISTS idx_matches_away_team ON matches(away_team_id);
+-- Composite indexes for "this team's matches before date X, ordered by date"
+-- (features/team_features.py's rolling-form lookups) - without these, SQLite
+-- picks idx_matches_status_date and scans every match up to that date instead
+-- of seeking directly to this team's rows, which gets slower as history grows.
+CREATE INDEX IF NOT EXISTS idx_matches_home_status_date ON matches(home_team_id, status, match_date);
+CREATE INDEX IF NOT EXISTS idx_matches_away_status_date ON matches(away_team_id, status, match_date);
+CREATE INDEX IF NOT EXISTS idx_standings_league_season ON standings(league_id, season, snapshot_date);
+CREATE INDEX IF NOT EXISTS idx_player_match_stats_player ON player_match_stats(player_id);
+CREATE INDEX IF NOT EXISTS idx_odds_match_market ON odds(match_id, market);
+CREATE INDEX IF NOT EXISTS idx_corners_match ON corners(match_id);
+CREATE INDEX IF NOT EXISTS idx_predictions_match ON predictions(match_id);
+CREATE INDEX IF NOT EXISTS idx_predictions_market ON predictions(market);
+CREATE INDEX IF NOT EXISTS idx_player_goal_predictions_match ON player_goal_predictions(match_id);
+CREATE INDEX IF NOT EXISTS idx_api_usage_provider_time ON api_usage_log(provider_name, called_at);
+CREATE INDEX IF NOT EXISTS idx_leagues_tier ON leagues(tier, is_active);
+"""
+
+
+def get_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(db_path), timeout=5)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def init_db(db_path: Path = DB_PATH) -> None:
+    conn = get_connection(db_path)
+    try:
+        conn.executescript(SCHEMA)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    init_db()
+    print(f"Schema initialized at {DB_PATH}")

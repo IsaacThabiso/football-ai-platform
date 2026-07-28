@@ -1,0 +1,1017 @@
+ARGENTINA:Reserve League - Apertura
+BHUTAN:Premier League
+BRAZIL:Catarinense 2
+BRAZIL:Mineiro 2
+BRAZIL:Brasileiro U20
+BRAZIL:Brasileiro U20 B - Play Offs
+BRAZIL:Acreano U20
+BRAZIL:Amazonense U20
+CAMEROON:Elite Two - Relegation Group
+CANADA:NSL Women
+ESTONIA:Esiliiga
+ESTONIA:Esiliiga B
+ESTONIA:Estonian Cup
+ESTONIA: Meistriliiga Women
+FINLAND:Veikkausliiga
+GEORGIA:Crystalbet Erovnuli Liga
+ICELAND:Icelandic Cup Women
+KAZAKHSTAN:First League
+LITHUANIA:I Lyga
+MONGOLIA:Premier League
+MOROCCO:Botola Pro
+MOZAMBIQUE:Mocambola
+NIGER:Super Ligue
+SIERRA LEONE:Premier League
+SOMALIA:National league
+SWEDEN:Division 1 - Norra
+SWEDEN:Division 1 - Södra
+SWEDEN:Division 2 - Norrland
+SWEDEN:Division 2 - Norra Götaland
+SWEDEN:Division 2 - Norra Svealand
+SWEDEN:Division 2 - Södra Götaland
+SWEDEN:Division 2 - Västra Götaland
+SWEDEN:Allsvenskan Women
+SWEDEN:Elitettan Women
+TANZANIA:Ligi Kuu Bara
+USA:USL Championship
+USA:  MLS Next Pro
+USA:USL League One
+USA:USL League Two
+WORLD:Club Friendly
+BRAZIL:Matogrossense U20
+ARGENTINA:Primera Nacional
+ARGENTINA:Torneo Promocional Amateur
+ARGENTINA:Reserve League - Apertura
+ARUBA:Division di Honor - Final Group
+AUSTRALIA:NPL ACT
+AUSTRALIA:NPL Queensland U23
+BELARUS:Belarusian Cup
+BRAZIL:Serie B
+BRAZIL:Catarinense 2
+BRAZIL:Maranhense 2
+BRAZIL:Mineiro 2
+BRAZIL:Copa Espirito Santo - Play Offs
+BRAZIL:Copa FGF
+BRAZIL:Copa Rio
+BRAZIL:Brasileiro U20
+BRAZIL:Brasileiro U20 B - Play Offs
+BRAZIL:Brasileiro U17
+BRAZIL:Amazonense U20
+CAMEROON:Elite One
+CAMEROON:Elite Two - Championship Group
+CZECH REPUBLIC:Prazsky prebor - Relegation
+DR CONGO:Ligue 1 - Championship Group
+ESTONIA:Meistriliiga
+EUROPE:UEFA Regions' Cup - Qualification - Preliminary
+FINLAND:Veikkausliiga
+FINLAND:Suomen Cup Women
+GABON:Championnat D1
+GAMBIA:GFA League
+GEORGIA:Crystalbet Erovnuli Liga
+GEORGIA:Crystalbet Erovnuli Liga 2
+ICELAND:Division 1
+ICELAND:Icelandic Cup Women
+KUWAIT:Premier League - Relegation Group
+LATVIA:Virsliga
+LATVIA:1. Liga Women
+LITHUANIA:TOPLYGA
+MONGOLIA:Premier League
+MOROCCO:Botola Pro
+NIGER:Super Ligue
+NIGERIA:Federation Cup
+Norway Cup Women
+NORWAY
+FNL 2 - Division A Gold - Promotion - Play Offs
+RUSSIA
+Premier League
+SIERRA LEONE
+National league
+SOMALIA
+WK League Women
+SOUTH KOREA
+Division 1 - Södra
+SWEDEN
+Division 2 - Norra Svealand
+SWEDEN
+Division 2 - Södra Götaland
+SWEDEN
+Division 2 - Södra Svealand
+SWEDEN:
+Division 2 - Västra Götaland
+SWEDEN:
+Svenska Cupen - Qualification
+SWEDEN:
+Allsvenskan Women
+SWEDEN
+Elitettan Women
+SWEDEN
+Vysshaya Liga
+TAJIKISTAN
+Ligi Kuu Bara
+TANZANIA
+USL Championship
+USA
+USL League Two
+USA:
+Matogrossense U20
+BRAZIL:
+Division di Honor - Final Group
+ARUBA
+NPL Queensland
+AUSTRALIA
+Queensland Premier League
+AUSTRALIA
+NPL Queensland Women
+AUSTRALIA
+NPL Queensland U23
+AUSTRALIA
+Premier League
+BHUTAN
+Division Profesional
+BOLIVIA
+Serie B
+BRAZIL
+Serie C - First stage
+BRAZIL
+Brasileiro U20
+BRAZIL:
+Premier League
+ETHIOPIA:
+Besta deild karla
+ICELAND
+Azadegan League
+IRAN
+Premier League
+LEBANON
+TOPLYGA
+LITHUANIA:
+Premier League
+SIERRA LEONE:
+Superettan
+SWEDEN:
+Torneo Federal
+ARGENTINA
+Primera B
+ARGENTINA
+Primera C
+ARGENTINA
+Reserve League - Apertura
+ARGENTINA:
+Primera A Women - Apertura
+ARGENTINA
+Division Profesional
+BOLIVIA
+Serie B
+BRAZIL
+Serie C - First stage
+BRAZIL
+Canadian Premier League
+CANADA
+Ykkosliiga
+FINLAND:
+Liga 3
+GEORGIA:
+Besta deild karla
+ICELAND
+Division 2
+ICELAND:
+Azadegan League
+IRAN
+Division 3 - Group 2
+NORWAY
+Division 3 - Group 3
+NORWAY:
+Division 3 - Group 4
+NORWAY:
+Division 3 - Group 5
+NORWAY
+Division 3 - Group 6
+NORWAY
+Copa de la Liga
+PERU
+Superettan
+SWEDEN
+Torneo Federal
+ARGENTINA
+Primera B
+ARGENTINA:
+Primera C
+ARGENTINA
+Torneo Promocional Amateur
+ARGENTINA:
+NPL ACT
+AUSTRALIA
+NPL Northern NSW
+AUSTRALIA
+NPL NSW
+AUSTRALIA
+NPL Tasmania
+AUSTRALIA
+Northern NSW State League
+AUSTRALIA:
+NSW League One
+AUSTRALIA:
+NPL NSW U20
+AUSTRALIA:
+Wien
+AUSTRIA
+Vysshaya Liga
+BELARUS:
+Pershaya Liga
+BELARUS
+Vysshaya Liga Women
+BELARUS
+Division Profesional
+BOLIVIA:
+Serie B
+BRAZIL
+Serie C - First stage
+BRAZIL
+Serie D
+BRAZIL
+Baiano 2
+BRAZIL:
+Carioca 2
+BRAZIL
+Cearense 2 - Play Offs
+BRAZIL
+Maranhense 2
+BRAZIL
+Paraense A2 - Play Offs
+BRAZIL
+Paulista B
+BRAZIL:
+Copa Espirito Santo - Play Offs
+BRAZIL
+Copa FGF
+BRAZIL
+Acreano U20
+BRAZIL:
+Baiano U20 - Play Offs
+BRAZIL
+Brasiliense U20
+BRAZIL
+Catarinense U20
+BRAZIL
+Gaucho U20 - Play Offs
+BRAZIL
+Paraibano U20 - Play Offs
+BRAZIL
+Paulista U20
+BRAZIL
+NSL Women
+CANADA:
+Campeonato Nacional
+CAPE VERDE
+Liga de Primera
+CHILE
+Segunda Division
+CHILE:
+Primera Division Women
+CHILE:
+League One
+CHINA:
+League Two
+CHINA
+Super League Women
+CHINA:
+4. liga - Group F
+CZECH REPUBLIC
+Moravskoslezsky KP
+CZECH REPUBLIC:
+Pardubicky KP
+CZECH REPUBLIC
+Vysocina KP
+CZECH REPUBLIC:
+Ligue 1 - Championship Group
+DR CONGO
+Esiliiga B
+ESTONIA
+Swazi MTN Premier League - Relegation
+ESWATINI
+Premier League (Crimea)
+EUROPE:
+Ykkosliiga
+FINLAND:
+Ykkonen
+FINLAND
+Kakkonen Group C
+FINLAND
+Kansallinen Liiga Women
+FINLAND
+Kansallinen Ykkonen Women
+FINLAND
+Championnat D1
+GABON
+Liga 3
+GEORGIA:
+Nadeshiko League Women
+JAPAN
+FKF Mozzart Bet Cup
+KENYA:
+Nakotnes liga
+LATVIA:
+1. Liga Women
+LATVIA
+Premiere Division
+MALI:
+Botola 2
+MOROCCO
+OBOS-ligaen
+NORWAY
+Division 2 - Group 1
+NORWAY
+Division 2 - Group 2
+NORWAY:
+Division 3 - Group 1
+NORWAY
+Division 3 - Group 2
+NORWAY
+Division 3 - Group 3
+NORWAY:
+Division 3 - Group 4
+NORWAY
+Division 1 Women
+NORWAY
+Copa de la Liga
+PERU
+Liga Women - Apertura
+PERU
+Romanian Cup Women - Play Offs
+ROMANIA:
+FNL 2 - Division A Silver - Spring Season
+RUSSIA:
+FNL 2 - Division B - Group 2
+RUSSIA
+FNL 2 - Division B - Group 3
+RUSSIA
+FNL 2 - Division B - Group 4
+RUSSIA:
+Srpska Liga - East
+SERBIA:
+LaLiga2 - Promotion - Play Offs
+SPAIN
+Tercera RFEF - Promotion Play Offs
+SPAIN:
+Premier League
+SYRIA
+Segunda Division
+URUGUAY:
+Pro Liga
+UZBEKISTAN
+Vietnamese Cup
+VIETNAM
+Premier Soccer League
+ZIMBABWE
+Division di Honor - 5th-6th places
+ARUBA
+ASEAN Championship U19 - Play Offs
+ASIA:
+Northern NSW State League
+AUSTRALIA
+NSW League One
+AUSTRALIA:
+Queensland Premier League
+AUSTRALIA
+SA State League
+AUSTRALIA
+Tasmania Northern Championship
+AUSTRALIA
+Tasmania Southern Championship
+AUSTRALIA
+Victoria Premier League
+AUSTRALIA
+Victoria Premier League 2
+AUSTRALIA
+WA State League
+AUSTRALIA:
+NPL NSW U20
+AUSTRALIA
+NPL Queensland U23
+AUSTRALIA
+OFC Championship U19 - Qualification
+AUSTRALIA & OCEANIA:
+Regionalliga West
+AUSTRIA:
+Salzburg
+AUSTRIA
+Vorarlberg
+AUSTRIA
+Wien
+AUSTRIA
+Vysshaya Liga Women
+BELARUS
+Ligue 1
+BENIN:
+Serie B
+BRAZIL:
+Serie C - First stage
+BRAZIL:
+Serie D
+BRAZIL
+Amapaense 2
+BRAZIL
+Carioca 2
+BRAZIL
+Maranhense 2
+BRAZIL
+Tocantinense U20 - Play Offs
+BRAZIL
+Acreano U20
+BRAZIL
+Acreano U20
+BRAZIL:
+Baiano U20 - Play Offs
+BRAZIL:
+Baiano U20 - Play Offs
+BRAZIL:
+Brasiliense U20
+BRAZIL
+Catarinense U20
+BRAZIL
+Gaucho U20 - Play Offs
+BRAZIL
+Goiano U20 - Play Offs
+BRAZIL
+Mineiro U20
+BRAZIL
+Paraibano U20 - Play Offs
+BRAZIL
+Paranaense U20 - Play Offs
+BRAZIL:
+Paulista U20
+BRAZIL
+Liga de Primera
+CHILE
+Primera Division Women
+CHILE
+3. MSFL
+CZECH REPUBLIC:
+4. liga - Group A
+CZECH REPUBLIC:
+4. liga - Group B
+CZECH REPUBLIC
+4. liga - Group C
+CZECH REPUBLIC:
+4. liga - Group D
+CZECH REPUBLIC
+4. liga - Group E
+CZECH REPUBLIC
+4. liga - Group F
+CZECH REPUBLIC
+Jihocesky KP
+CZECH REPUBLIC
+Jihomoravsky KP
+CZECH REPUBLIC
+Karlovarsky KP
+CZECH REPUBLIC
+Kralovehradecky KP
+CZECH REPUBLIC:
+Liberecky KP
+CZECH REPUBLIC
+Moravskoslezsky KP
+CZECH REPUBLIC:
+Olomoucky KP
+CZECH REPUBLIC
+Pardubicky KP
+CZECH REPUBLIC
+Plzensky KP
+CZECH REPUBLIC:
+Prazsky prebor
+CZECH REPUBLIC
+Stredocesky KP
+CZECH REPUBLIC:
+Ustecky KP
+CZECH REPUBLIC:
+Vysocina KP
+CZECH REPUBLIC
+Zlinsky KP
+CZECH REPUBLIC:
+U19 League
+CZECH REPUBLIC:
+3rd Division - Promotion Group
+DENMARK:
+3rd Division - Relegation Group
+DENMARK:
+A-Liga Women - Relegation
+DENMARK:
+A-Liga Women - Championship Group
+DENMARK:
+B-Liga Women - Relegation
+DENMARK:
+Meistriliiga Women
+ESTONIA
+All-Island Cup Women - Play Offs
+EUROPE:
+1. Deild
+FAROE ISLANDS
+Kakkonen Group A
+FINLAND:
+Kakkonen Group B
+FINLAND:
+Kansallinen Liiga Women
+FINLAND:
+Kansallinen Ykkonen Women
+FINLAND:
+Championnat D1
+GABON
+Division 1
+IRELAND:
+Nadeshiko League Women
+JAPAN:
+Premier Liga
+KYRGYZSTAN:
+Nakotnes liga
+LATVIA
+1. Liga Women
+LATVIA
+Premiere Division
+MALI
+Tweede Divisie - Relegation
+NETHERLANDS
+Division 2 - Group 1
+NORWAY
+Toppserien Women
+NORWAY:
+Division 1 Women
+NORWAY
+Copa de la Liga
+PERU
+Liga Women - Apertura
+PERU:
+FNL 2 - Division A Gold - Spring Season
+RUSSIA:
+FNL 2 - Division B - Group 1
+RUSSIA
+FNL 2 - Division B - Group 2
+RUSSIA:
+FNL 2 - Division B - Group 3
+RUSSIA:
+Super Cup Women
+RUSSIA:
+4. liga - Bratislava
+SLOVAKIA:
+4. liga - Central
+SLOVAKIA
+4. liga - East
+SLOVAKIA:
+4. liga - West
+SLOVAKIA:
+1. Liga Women - Relegation Group
+SLOVAKIA:
+1. Liga Women - Championship Group
+SLOVAKIA:
+WK League Women
+SOUTH KOREA:
+1.Liga Classic Play Offs
+SWITZERLAND
+Yokary Liga
+TURKMENISTAN
+NPL NSW
+AUSTRALIA:
+NSW League One
+AUSTRALIA:
+Victoria Premier League 2
+AUSTRALIA
+NPL Queensland Women
+AUSTRALIA:
+NPL NSW U20
+AUSTRALIA
+Regionalliga West
+AUSTRIA
+Niederosterreich
+AUSTRIA
+Oberosterreich
+AUSTRIA:
+Salzburg
+AUSTRIA
+Tirol
+AUSTRIA:
+Amapaense 2
+BRAZIL
+Goiano U20 - Play Offs
+BRAZIL:
+3. MSFL
+CZECH REPUBLIC:
+U19 League
+CZECH REPUBLIC
+Premier League
+LEBANON:
+Super Ligue
+NIGER
+Premiership Women
+NORTHERN IRELAND:
+V.League 1 - Relegation
+VIETNAM:
+Serie B
+ECUADOR
+Svenska Cupen - Qualification
+SWEDEN:
+Vietnamese Cup
+VIETNAM
+Maurice Revello Tournament
+WORLD
+npl capita:
+international frendliies
+women freindlies
+women s UEFA world cup
+friendlies u21
+euro u17 qualification league b group b6
+Colombia ,primera A:Apertura play off
+Denmark:ligaen u17
+Ecuador:serie b
+euro u19 qualification qualification league a GRoup 6
+euro u19 qualification qualification league a GRoup 7
+gabon championnat:division 1
+iran:azadegan league
+Paraguay:division intermedia
+Poland:II Liga:Relegation playoffs
+Ukraine :premier league
+Germany:oberliga promotion group south
+Germany:hessen:qualification plays-offs
+Iceland:2.delid
+tweede divisie qualifiacation :Netherlands
+usl:usl cup group 3
+Egypt:league cup:play-offs
+Iraq:iraq stars league relegation play offs
+Venezuela:primera division apertura:final stage
+Japan:j.league 2/3 100 year vision league placement matches
+Argentina :federal a group A
+Argentina :federal a group b
+Argentina :federal a group c
+Argentina :federal a group D
+Bonsia and herzegonvia :1st league
+brazil:
+serie D:Serie D group A3
+serie D:Serie D group A4
+serie D:Serie D group A6
+serie D:Serie D group A14
+serie D:Serie D group A15
+serie D:Serie D group A16
+Canada :premier league
+Denmark:Danmarksserien:Promotion play-off:Group 2
+Germany:Oberliag:Promotion Group North
+Germany:Oberliaga:Promotion Group South
+Germany:Oberliaga:Mittelrhein
+Germany:Oberliga:Niederrhein
+Italy:Serie C:Promotion Play-off
+Republic of korea:K League 2
+Republic of korea:K3 League
+Spain:Primera Diviion RFEF:Promotion PLay-off
+Taiwan:Premier League:Qualification PLay-offs
+Japan:J.League 100 year Vision League Placement Matches
+Australia:NpL Western Australia
+Australia:NorZone Premier League
+Australia:New South Wales League One
+Australia:South Australia State League 1
+Bonsia and Herzegovina:1st league :FBiH
+Italy:Serie D:Championship Play-off
+Kosovo:Superleague:Qualification Play-offs
+Libya:Premier League Final Stage
+Poland:II Liga:relegation playoffs
+Australia :Queensland
+Australia:Npl south Australia
+Venezuela:Segunda Division:Occidental
+women s UEFA world cup qualification
+UEFA qualification group A2
+UEFA qualification group b2
+UEFA qualification group b3
+UEFA qualification group b4
+UEFA qualification group c1
+UEFA qualification group c2
+UEFA qualification group c3
+UEFA qualification group c5
+UEFA qualification group c6
+Asian Cup 2027:qualification:Asian cup qualification :3rd round group B
+Germany:oberliga:Promotion Group North
+Montenegro:CFL:qualification
+Tweede divisie:qualification :Netherlands
+Germany :Regionalliga Bayern:qualification play offs
+Luxembourg:National Division:Qualification
+Concacaf champions cup
+Laliga 2 :spain
+allsvenskan
+spain liga F
+USA :NATIONAL WOMEN S SOCCER LEAGUE
+Albania:kategoria superior Championship Group
+Blegian pro league:Uecl play-offs
+bonsai and Herzegovina:1st league :rs
+serie D: group A1
+Serie D:Group A2
+Serie D:Group A3
+Serie:Group A5
+Serie D:Group A6
+Serie D :Group A7
+Serie D:Group A8
+Serie D:Group A9
+Serie D:Group A10
+Serie D:Group A11
+Serie D:Group A12
+Serie D:Group A13
+Serie D:Group A14
+Serie D:Group A15
+Serie D :Group 16
+Primera division
+chile primera B
+England:Women s FA Cup
+Germany:Oberliga:Mittelrhein
+Germany:Oberliga:westfalen
+Iceland:Besta deildin
+Kenya:Premier League
+Kosovo:Superleague
+Liga de expansion Mx :championship Final:Mexico
+Venezuela:Primera Division :Apartura :Group B
+Venezuela:Segunda Division:Central-oriental
+Venezuela:segunda:Occidental
+Argenttina:Primera B Metopolitana
+Denmark:A-liga Championship Group
+Campeonato de Portugal:campeonato de Portugal promotion group 1
+Campeonato de Portugal:campeonato de Portugal promotion group 2
+Slovenia:Prva Liga:qualification
+Norway:Eliteserien
+Japan:J.league2/3 100  yea vision league Placement matches
+Npl south Australia:Australia
+npl Tasmania:Australia
+Npl Victoria:Australia
+Npl western Australia :Australia
+new south Wales league one:Australia
+South Australia state league 1:australia
+Australia:Victoia premier league one
+Bahrain:Premier League:qualifiacation group
+Belarus:Premier league
+Denmark 3f qualification
+Faroe Islands:Premier league
+Georgia erovnuli liga
+Germany:Oberliga:Baden-wurttemberg
+Germany:oberliga NOFV nord 25/26
+Germany:Oberliga:Nofv-sud
+Germany:Oberliga:Rheinland-Pfalz/saar
+Germany:Westfalen
+Italy:Serie D:Championship PLay-off
+Philippines:PFL:Placement Group
+POLAND:III Liga:group 1
+POLAND:III Liga Group 2
+POLAND:III Liga group 3
+POLAND:iii liga group 4
+Portugal:liga Portugal 2:qualification
+Switzerland:Promotion League
+Group D:Copa Libertadores 2026
+Group F:Copa Libertadores 2026
+Group A:Copa Sudamericana
+Ireland:League of Ireland Premier Division
+Npl New south Wales:Australia
+Finalnd:Womens kansallinen LIgga
+Women s division 1 :Play-offs:France
+Luxembourg cup
+Serbia:Prva Liga:Relegation Group
+Group E:Copa Libertadores 2026
+Group H:Copa Libertadores 2026
+Armenia:Premier league
+Ecuador:Ecuador
+Germany:Bundesliga 2
+Colombia Primera B apertura Final stage
+Colombia:Copa Colombia :group D
+Finland:Cup
+Israel:State Cup
+Germany :Bundersliga
+England:League 2
+MLS
+England :Baller league Uk
+Denmark:B-Liga qualification Group
+Israel:Liga leumit:Pomotion Group
+Israel leumit :Relegation Group
+Premier league:England
+England :league 1
+Japan:J1 League
+Romania:Liga 1 :EcL playoff
+Albania:kategoria Superiore Championship Group
+Nigeria:NPFL
+TURKIE:1ST Lig :play off
+Japan j1 league
+Japan j2 league
+Premier league :south Africa
+Spain Laliga:
+Poland:Ekstraklasa
+Uefa women s champions league
+Australia:Npl western Australia
+Bulgaria:vtora Liga
+Indonesia: Super league
+Ireland:FAI Cup
+Ireland:Women s premier division
+Israel Premier league:Championship Group
+Malta:Cup
+Oman:Professional LEAGue
+Poland:II Liga
+San Marino:Coppa Titano
+Romania:Liga 1 qualification
+Serbia:Super liga championship group
+Slovenia:2.SNL
+India:I-league Promotion group
+Austria:Bundesliga :uecl play off
+Parva liga:relegation group
+Cyprus :1st division championship
+Denmark :3f qualification
+Honduras:Liga Nacional :clausura play-off
+Iceland:Besta deildin
+Nehterlands women s Eredivisie
+United Arab Emirates:president cup
+Saudi Arabia:Saudi Professional League
+Super league:super league:relegation
+Brazil:Copa do nordeste
+Germany:oberliaga Westfalen
+Norway:Women s cup
+Norway:1.division
+Philippines:Pfl :placement group
+Armenia:Premier League
+Denmark Future cup
+France ligue 1
+Turkie super lig
+Caf champions league :Final stage
+Denmark superliga
+Germany:Frauen-Bundesliga
+Italy:Women s serie A
+Albania:KaTEGORIA SUPERIOERE CHAMPIONSHIP GROUP
+Finland:YKKONEN
+Germany:Oberliga :Niedersachsen
+Germany:oberliag nofv nord
+Guatemala:Liga Nacional :clausura PLay off
+Hungary:NB II
+Italy:SERIE D:Championship group 1
+Italy:SERIE D:Championship group 2
+Italy:SERIE D:Championship group 3
+Italy:SERIE D:Group A promotion Play off
+Italy:SERIE D:Group B promotion Play off
+Italy:SERIE D:Group C promotion Play off
+Italy:SERIE D:Group C Relegation Play off
+Italy:SERIE D:Group D Relegation Play off
+Italy:SERIE D:Group E Relegation Play off
+Italy:SERIE D:Group F Relegation Play off
+Italy:SERIE D:Group H Relegation Play off
+Malaysia:Super league
+Super liga:Championship Group
+Portugal:Liga Portugal 2
+Serbia:Prva liga Relegation Group
+Premier league:singapore premier league
+Slovenia:2.SNL
+Swiss super league:super  league championship group
+Usl cup group 3
+Usl cup group 4
+Usl cup group 5
+Usl cup group 6
+Usl super league women
+premiership :relegation group
+Super league:Championship
+Super league:Conference league group
+EL Salvador:Primera division clausura play-off
+Portugal:Primeira Liga
+Czech republic 2nd league
+England :Premier league U18
+France :Championnat National 2:Group A
+France :Championnat National 2:Group B
+France :Championnat National 2:Group c
+France :Women s Division 1:play off
+Germany:3.Liga
+Germany:Regionalliga Bayern
+Germany:Regionalliga Nord
+Germany:Regionalliga Nordost
+Germany:Regionalliga Sudwest
+Germany:Regionalliga west
+Germany:Oberliga Baden-Wurttemberg
+Germany:Oberliga Bayen north
+Germany:Oberliga Bayen south
+Germany:Oberliga flens
+Japan :Women s we league
+Moldova Super Liga:Relegation PLay off North Macedonia
+Switzerland:promotion league
+United arab Emirates Pro League
+Zambia:Super League
+Germany:Oberliga:Bremen
+Germany:oberliga:Hamburg
+Germany:Oberliga:Hessen
+Norway:Women s Toppserien
+Egypt:2.Division A
+Norway:2.division :group 1
+3.Divsion group 1
+3.division group 2:Norway
+England Fa women s super league
+England Championship
+Nothern Ireland:Premiership :Uecl play off
+Norway:Women s cup
+Women s Euo U17 Group B
+Serie D group A2
+Canadian Championship
+Jamaica Premier League:Play-off
+Switzerland:Challenge League
+Frauen -bundersliga Germany
+Burkina faso ligue 1
+Ghana:Premier league
+Italy:Campionato Primavera 1
+Malaysia Super league
+Thailand:Thai League
+Tunisia:Ligue I
+England premier league u18
+Norway women s 1.division
+Usa :Mls next pro
+England:Baller league Uk
+CYPRUS:1st Division relegation
+England:Premier League 2:play off
+Finland:Ykkosliiga
+India:I-League Promotion group
+Ligue 1
+Jordan:Pro League
+Latvia:Virsliga
+France :Premiere Ligue Femenine
+Liechtenstein:liechtenstein cup
+Hungary:NB I
+Italy:serie d group A
+ITALY":Serie D :Group B
+Italy:Serie D group c
+Italy:Serie D group d
+Netherlands:Women s Eredivisie
+Portugal:women s Campeonato nacional
+Spain:Segunda division RFEF :Group 1
+Spain:Segunda division RFEF :Group 2
+Spain:Segunda division RFEF :Group 3
+Spain:Segunda division RFEF :Group 4
+Spain:Segunda division RFEF :Group 5
+Switzerland :Challenge League
+England:WSL 2
+Super league relegation
+Italy:Super cup serie C
+ItaLY:Serie D group B
+Italy:Campionato Primavera 1
+Philppines:pfl
+philppines:Pfl:placement Group
+Sweden:Division 2:Soedra Svealand
+Bolivia:Primera division
+Hong kong premier league
+Fa women s super league:England
+Euro u17 qualification :LeagueB:Group b1
+Euro u17 qualification :LeagueB:Group b2
+Euro u17 qualification :LeagueB:Group b3
+Euro u17 qualification :LeagueB:Group b4
+Euro u17 qualification :LeagueB:Group b5
+Andorra:1st division
+Uzbekistan:super league
+Belgium:National division 1VV
+Greece:super league 2:North relegation Group
+Serie C:Group C
+Luxembourg:National Division
+San Marino:Campionato Sammarinese
+Serbia:Prva liga:Relegation group
+Campeonato de Portugal:Campeonato de promotion group 1
+Denmark:B-Liga qualification Group
+England:National League North
+England:National League South
+England:Northen premier league
+England:Southern League Premier central
+England:Southern League Premier South
+England:Isthmian League Premier division
+Ireland:women s premier division
+France Ligue 2
+Netherlands:Eerste divisie
+Primera Division clausura
+Liga MX:clausura
+Cyprus Cypriot cup
+Estonia:Meistriliiga
+KNVB BEKER
+Cyprus:2nd division :promotion
+Italy:serie b
+Women UEFA wold cup qualification Group C1
+Women UEFA wold cup qualification Group C2
+Women UEFA wold cup qualification Group C3
+Fa cup china
+England premier league 2
+England FA YOUTH CUP
+Finland KOLMONEN
+Serbia cup
+kings league Mexico play offs
+Botswana premier league
+Bulgaria:third league north east
+Slovakia:1.liga women relegation group
+Slovakia:1.liga women championship group
+Iceland cup
+Austria:Salzburg
+Slovakia:1.SZNL women relegation group
+Russian M-Liga (specifically the U19 Youth League).
+Russia:Fnl 2-Division A silver
+Brazil:Acreano U20
+Nothern Ireland:Premiership women
+Romania:Liga 3-Seria 5 -relegation Group
+Romania:Liga 3-Seria 6 -relegation Group
+Romania:Liga 3-Seria 1 -relegation Group
+Romania:Liga 3-Seria 2 -relegation Group
+Romania:Liga 3-Seria 3 -relegation Group
+Romania:Liga 3-Seria 4 -relegation Group
+Poland:Polish cup women
+Romania:superliga women -championship
+Taiwan:Mulan Football league women
+Ukraine:U19 league
+United arab emirates:Pro league u23
+chile:primera Division women
+Australia:south Australia npl women
+Mulan Football league women
+Hungary,NB III
+SUOMEN CUP
+DIVISION 2
+Barbados-premier league

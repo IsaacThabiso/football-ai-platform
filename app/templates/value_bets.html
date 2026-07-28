@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Value Bets - Football AI{% endblock %}
+{% block content %}
+<h1>Value Bets</h1>
+<p class="muted">Model probability vs bookmaker-implied probability, |edge| &ge; 10pp. Requires both teams to have
+&ge;3 finished matches of history to skip league-average-fallback noise.
+{{ skipped_no_odds_market }} novelty/no-bookmaker-equivalent markets excluded entirely (no market exists to compare against).</p>
+
+{% if edges %}
+<table>
+    <thead><tr><th>Date</th><th>Match</th><th>Market</th><th>Model</th><th>Implied (odds)</th><th>Edge</th></tr></thead>
+    <tbody>
+        {% for e in edges %}
+        <tr>
+            <td>{{ e.match_date[:16] }}</td>
+            <td>{{ e.home_name }} vs {{ e.away_name }}</td>
+            <td>{{ e.market }}</td>
+            <td>{{ '%.0f'|format(e.model_prob * 100) }}%</td>
+            <td>{{ '%.0f'|format(e.implied_prob * 100) }}%</td>
+            <td><span class="badge {{ 'good' if e.edge > 0 else 'bad' }}">{{ '%+.0f'|format(e.edge * 100) }}pp</span></td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<div class="empty-state">No value bets found yet - needs both predictions and bookmaker odds for the same upcoming matches.</div>
+{% endif %}
+{% endblock %}

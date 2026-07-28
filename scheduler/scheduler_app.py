@@ -1,0 +1,60 @@
+"""APScheduler bootstrap - runs as its own process, separate from Flask.
+
+Running the scheduler in-process with Flask's dev-server reloader would spawn
+two competing BackgroundScheduler instances that double-fire every job, so
+this is always `python -m scheduler.scheduler_app`, never imported by app/.
+"""
+
+import logging
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.interval import IntervalTrigger
+
+import ingestion.providers  # noqa: F401 - registers every provider adapter
+from scheduler import jobs
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+logger = logging.getLogger(__name__)
+
+
+def build_scheduler() -> BackgroundScheduler:
+    scheduler = BackgroundScheduler(timezone="UTC")
+    common = {"max_instances": 1, "coalesce": True, "misfire_grace_time": 300}
+
+    scheduler.add_job(jobs.job_ingest_tier1_tier2_fixtures, IntervalTrigger(minutes=15), id="tier1_fixtures", **common)
+    scheduler.add_job(jobs.job_rotate_tier3_tier4, IntervalTrigger(hours=1), id="tier3_4_rotation", **common)
+    scheduler.add_job(jobs.job_update_results, IntervalTrigger(minutes=30), id="update_results", **common)
+    scheduler.add_job(jobs.job_settle_predictions, IntervalTrigger(minutes=30), id="settle_predictions", **common)
+    scheduler.add_job(jobs.job_ingest_corners, IntervalTrigger(minutes=45), id="ingest_corners", **common)
+    scheduler.add_job(jobs.job_ingest_odds, IntervalTrigger(minutes=20), id="ingest_odds", **common)
+    scheduler.add_job(jobs.job_refresh_standings_tier1, CronTrigger(hour=4, minute=0), id="standings_tier1", **common)
+    scheduler.add_job(jobs.job_refresh_standings_tier2, CronTrigger(day_of_week="mon,thu", hour=5), id="standings_tier2", **common)
+    scheduler.add_job(jobs.job_run_standings_mismatch_scan, CronTrigger(hour=4, minute=30), id="mismatch_scan", **common)
+    scheduler.add_job(jobs.job_ingest_squads_and_player_stats, CronTrigger(hour=3), id="squads_player_stats", **common)
+    scheduler.add_job(jobs.job_generate_predictions, IntervalTrigger(minutes=30), id="generate_predictions", **common)
+    scheduler.add_job(jobs.job_retrain_models, CronTrigger(day_of_week="sun", hour=3), id="retrain_models", **common)
+    scheduler.add_job(jobs.job_test_provider_health, CronTrigger(hour=1), id="provider_health", **common)
+    scheduler.add_job(jobs.job_prune_logs, CronTrigger(day_of_week="sun", hour=2), id="prune_logs", **common)
+    return scheduler
+
+
+def main():
+    scheduler = build_scheduler()
+    scheduler.start()
+    logger.info("Scheduler started with %d jobs. Ctrl+C to stop.", len(scheduler.get_jobs()))
+    try:
+        while True:
+            time.sleep(60)
+    except (KeyboardInterrupt, SystemExit):
+        logger.info("Shutting down scheduler...")
+        scheduler.shutdown()
+
+
+if __name__ == "__main__":
+    main()

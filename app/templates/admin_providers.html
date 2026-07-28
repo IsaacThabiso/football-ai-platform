@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Providers - Football AI{% endblock %}
+{% block content %}
+<h1>Provider Status</h1>
+{% if latest_report %}<p class="muted">Last diagnostic run: {{ latest_report.tested_at }}</p>{% endif %}
+
+<table>
+    <thead><tr><th>Provider</th><th>Status</th><th>Configured</th><th>Capabilities</th><th>Quota</th><th>Last call</th></tr></thead>
+    <tbody>
+        {% for r in rows %}
+        <tr>
+            <td>{{ r.display_name }}</td>
+            <td>
+                {% if r.status == 'active' %}<span class="badge good">active</span>
+                {% elif r.status == 'best_effort' %}<span class="badge warn">best effort</span>
+                {% elif r.status == 'not_configured' %}<span class="badge bad">not configured</span>
+                {% else %}<span class="badge warn">{{ r.status }}</span>{% endif %}
+            </td>
+            <td>{{ 'yes' if r.configured else 'no' }}</td>
+            <td class="muted">{{ r.capabilities }}</td>
+            <td class="muted">
+                {% if r.quota %}{% for window, u in r.quota.items() %}{{ u.used }}/{{ u.max }} per {{ window }}&nbsp;{% endfor %}
+                {% else %}no limit{% endif %}
+            </td>
+            <td class="muted">{{ r.last_call_at or 'never' }} {% if r.last_call_status %}({{ r.last_call_status }}){% endif %}</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% endblock %}

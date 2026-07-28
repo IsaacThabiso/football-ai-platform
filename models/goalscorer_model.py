@@ -1,0 +1,111 @@
+"""Anytime-goalscorer model: a real statistical model (Poisson), not the
+legacy's pure LLM guess with a hardcoded confidence constant.
+
+lambda = goals_per_90(last 10) * (expected_minutes/90) * opponent_adjustment
+P(scores >= 1) = 1 - exp(-lambda)
+
+The same Poisson utility (poisson_prob_at_least) is reused at the team level
+for the team_10plus/both_10plus markets when they fall below the trained-model
+minimum-sample gate (see models/trainer.py and config/market_definitions.yaml's
+poisson_fallback flag) - deliberate architectural symmetry, not two
+independent implementations of the same idea.
+"""
+
+import math
+import sqlite3
+
+from scipy.stats import poisson
+
+from features.player_features import expected_minutes, opponent_adjustment_factor, player_scoring_rate
+from features.team_features import _league_environment_rates
+
+
+def poisson_prob_at_least_one(lam: float) -> float:
+    return 1 - math.exp(-lam)
+
+
+def poisson_prob_at_least(lam: float, n: int) -> float:
+    """P(X >= n) for a Poisson(lam) random variable."""
+    if n <= 0:
+        return 1.0
+    return float(1 - poisson.cdf(n - 1, lam))
+
+
+def player_expected_goals(
+    conn: sqlite3.Connection, player_id: int, opponent_team_id: int, league_id: int | None,
+    position: str | None, before_date: str,
+) -> float | None:
+    rate_info = player_scoring_rate(conn, player_id, before_date)
+    if rate_info["goals_per_90"] is None:
+        return None
+    exp_min = expected_minutes(rate_info, position)
+    opp_factor = opponent_adjustment_factor(conn, opponent_team_id, league_id, before_date)
+    return rate_info["goals_per_90"] * (exp_min / 90) * opp_factor
+
+
+def team_expected_goals(conn: sqlite3.Connection, team_id: int, opponent_team_id: int,
+                         league_id: int | None, before_date: str, limit: int = 10) -> float:
+    """Team-level lambda for the Poisson baseline (team_10plus / both_10plus fallback)."""
+    rows = conn.execute(
+        "SELECT home_team_id, away_team_id, home_score, away_score FROM matches "
+        "WHERE (home_team_id=? OR away_team_id=?) AND status='FINISHED' AND match_date < ? "
+        "ORDER BY match_date DESC LIMIT ?",
+        (team_id, team_id, before_date, limit),
+    ).fetchall()
+    scored = []
+    for r in rows:
+        is_home = r["home_team_id"] == team_id
+        s = r["home_score"] if is_home else r["away_score"]
+        if s is not None:
+            scored.append(s)
+    team_avg_scored = sum(scored) / len(scored) if scored else 1.3
+    opp_factor = opponent_adjustment_factor(conn, opponent_team_id, league_id, before_date)
+    return team_avg_scored * opp_factor
+
+
+def predict_match_goalscorers(conn: sqlite3.Connection, match_id: int, top_n: int = 5) -> list[dict]:
+    match = conn.execute(
+        "SELECT league_id, home_team_id, away_team_id, match_date FROM matches WHERE id=?", (match_id,)
+    ).fetchone()
+    if not match:
+        return []
+    league_id, home_id, away_id, match_date = (
+        match["league_id"], match["home_team_id"], match["away_team_id"], match["match_date"]
+    )
+
+    predictions = []
+    for team_id, opponent_id in ((home_id, away_id), (away_id, home_id)):
+        players = conn.execute(
+            "SELECT id, name, position, source_provider FROM players WHERE team_id=? AND is_active=1", (team_id,)
+        ).fetchall()
+        for p in players:
+            if p["source_provider"] == "web_search":
+                # No stats history to compute a real rate from - explicitly not
+                # fed into the statistical model, see squads_ingestion.py.
+                continue
+            lam = player_expected_goals(conn, p["id"], opponent_id, league_id, p["position"], match_date)
+            if lam is None:
+                continue
+            predictions.append({
+                "player_id": p["id"], "name": p["name"], "team_id": team_id,
+                "lambda_expected_goals": lam, "probability_score": poisson_prob_at_least_one(lam),
+            })
+
+    predictions.sort(key=lambda x: x["probability_score"], reverse=True)
+    for i, p in enumerate(predictions):
+        p["rank_in_match"] = i + 1
+    return predictions[:top_n]
+
+
+def store_goalscorer_predictions(conn: sqlite3.Connection, match_id: int, predictions: list[dict], model_version: str = "v1") -> None:
+    for p in predictions:
+        conn.execute(
+            "INSERT INTO player_goal_predictions (match_id, player_id, team_id, lambda_expected_goals, "
+            "probability_score, rank_in_match, model_version) VALUES (?,?,?,?,?,?,?) "
+            "ON CONFLICT(player_id, match_id, model_version) DO UPDATE SET "
+            "lambda_expected_goals=excluded.lambda_expected_goals, probability_score=excluded.probability_score, "
+            "rank_in_match=excluded.rank_in_match",
+            (match_id, p["player_id"], p["team_id"], p["lambda_expected_goals"], p["probability_score"],
+             p["rank_in_match"], model_version),
+        )
+    conn.commit()

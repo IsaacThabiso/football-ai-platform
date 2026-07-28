@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Dashboard - Football AI{% endblock %}
+{% block content %}
+<h1>Dashboard</h1>
+
+<div class="tabs">
+    {% for cat in categories %}
+    <a href="{{ url_for('dashboard.dashboard', category=cat, league=active_league) }}"
+       class="{{ 'active' if cat == active_category else '' }}">{{ category_labels[cat] }}</a>
+    {% endfor %}
+</div>
+
+<form method="get" style="margin-bottom:1rem;">
+    <input type="hidden" name="category" value="{{ active_category }}">
+    <select name="league" onchange="this.form.submit()">
+        <option value="">All leagues</option>
+        {% for l in leagues %}
+        <option value="{{ l.id }}" {{ 'selected' if active_league == l.id|string else '' }}>{{ l.display_name }}</option>
+        {% endfor %}
+    </select>
+</form>
+
+{% if active_category == 'novelty' %}
+<p class="muted">Novelty/long-shot markets - these will almost always show ~0%. That's the statistically correct
+output for an event with essentially no precedent in real football, not a broken feature.</p>
+{% endif %}
+
+{% if rows %}
+<table>
+    <thead>
+        <tr>
+            <th>Date</th><th>League</th><th>Match</th>
+            {% for m in markets %}<th>{{ m.display_name }}</th>{% endfor %}
+        </tr>
+    </thead>
+    <tbody>
+        {% for row in rows %}
+        <tr>
+            <td>{{ row.match.match_date[:16] }}</td>
+            <td class="muted">{{ row.match.league_name or 'Unknown' }}</td>
+            <td>{{ row.match.home_name }} vs {{ row.match.away_name }}</td>
+            {% for m in markets %}
+            <td>
+                {% if m.name in row.predictions %}
+                    {% set prob = row.predictions[m.name] %}
+                    <span class="badge {{ 'novelty' if m.ui_treatment == 'novelty_longshot' else ('good' if prob >= 0.5 else 'warn') }}">
+                        {{ '%.0f'|format(prob * 100) }}%
+                    </span>
+                {% else %}
+                    <span class="muted">-</span>
+                {% endif %}
+            </td>
+            {% endfor %}
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<div class="empty-state">No upcoming matches with predictions yet for this filter. The scheduler populates this
+as ingestion and prediction jobs run.</div>
+{% endif %}
+{% endblock %}

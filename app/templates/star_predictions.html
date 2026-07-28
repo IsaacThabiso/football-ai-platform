@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Star Predictions - Football AI{% endblock %}
+{% block content %}
+<h1>Star Predictions</h1>
+<p class="muted">Ask about an upcoming match by team name. Numbers come from the platform's own statistical models -
+the AI only phrases them, it never invents a probability.</p>
+
+<form method="get" style="display:flex; gap:0.5rem; margin-bottom:1.5rem;">
+    <input type="text" name="query" value="{{ query }}" placeholder="e.g. Manchester United vs Liverpool" style="flex:1;">
+    <button type="submit">Ask</button>
+</form>
+
+{% if result %}
+    {% if result.error %}
+    <div class="empty-state">{{ result.error }}</div>
+    {% else %}
+    <div class="card">
+        <h2 style="margin-top:0;">{{ result.match.home_name }} vs {{ result.match.away_name }}</h2>
+        <p class="muted">{{ result.match.match_date[:16] }}</p>
+        <p><strong>Predicted winner:</strong> {{ result.winner_label }}
+            (H {{ '%.0f'|format((result.probs.home_win or 0) * 100) }}% /
+             D {{ '%.0f'|format((result.probs.draw or 0) * 100) }}% /
+             A {{ '%.0f'|format((result.probs.away_win or 0) * 100) }}%)</p>
+        <p><strong>7+ combined goals:</strong> {{ '%.0f'|format((result.probs.combined_7plus or 0) * 100) }}%
+           &nbsp;<strong>10+ combined goals:</strong> {{ '%.0f'|format((result.probs.combined_10plus or 0) * 100) }}%
+           &nbsp;<strong>BTTS:</strong> {{ '%.0f'|format((result.probs.btts or 0) * 100) }}%</p>
+
+        {% if result.scorers %}
+        <p><strong>Top anytime goalscorers (statistical):</strong></p>
+        <ul>
+            {% for s in result.scorers %}
+            <li>{{ s.name }} - {{ '%.0f'|format(s.probability_score * 100) }}%</li>
+            {% endfor %}
+        </ul>
+        {% endif %}
+
+        {% if result.narrative %}<p class="muted">{{ result.narrative }}</p>{% endif %}
+    </div>
+    {% endif %}
+{% endif %}
+{% endblock %}

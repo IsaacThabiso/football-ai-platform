@@ -1,0 +1,133 @@
+# Declarative per-market outcome definitions. models/market_registry.py reads this.
+# outcome_fn is evaluated with a restricted namespace containing only:
+#   home_score, away_score (ints, matches table) and, for corners markets,
+#   home_corners, away_corners (ints, from a validated corners row).
+# category groups markets for the dashboard's tabbed layout and for which
+# feature set (features/team_features.py) applies.
+
+markets:
+  # --- Combined match-total goals (ported from legacy, proven to work) ---
+  over_25:
+    category: combined_goals
+    display_name: "Over 2.5 Goals"
+    outcome_fn: "(home_score + away_score) >= 3"
+
+  over_35:
+    category: combined_goals
+    display_name: "Over 3.5 Goals"
+    outcome_fn: "(home_score + away_score) >= 4"
+
+  over_45:
+    category: combined_goals
+    display_name: "Over 4.5 Goals"
+    outcome_fn: "(home_score + away_score) >= 5"
+
+  over_55:
+    category: combined_goals
+    display_name: "Over 5.5 Goals"
+    outcome_fn: "(home_score + away_score) >= 6"
+
+  # --- NEW combined-goal-spike markets ---
+  combined_7plus:
+    category: combined_goals
+    display_name: "Match Total 7+ Goals"
+    outcome_fn: "(home_score + away_score) >= 7"
+    notes: "Replaces the legacy noisy hand-bucketed goal_spike_probs.json heuristic with a real trained model."
+
+  combined_10plus:
+    category: combined_goals
+    display_name: "Match Total 10+ Goals"
+    outcome_fn: "(home_score + away_score) >= 10"
+    notes: "Unifies the legacy over_9.5 model AND the separate goal_spike heuristic - same event, was two disagreeing code paths before."
+
+  # --- NEW individual-team goal-spike markets ---
+  team_5plus:
+    category: team_goals
+    display_name: "A Team Scores 5+"
+    outcome_fn: "max(home_score, away_score) >= 5"
+
+  team_7plus:
+    category: team_goals
+    display_name: "A Team Scores 7+"
+    outcome_fn: "max(home_score, away_score) >= 7"
+
+  team_10plus:
+    category: team_goals
+    display_name: "A Team Scores 10+"
+    outcome_fn: "max(home_score, away_score) >= 10"
+    poisson_fallback: true
+    notes: "Likely single-digit/zero positive examples in imported history - falls back to the Poisson team-level baseline below the min-sample gate."
+
+  both_10plus:
+    category: novelty
+    display_name: "Both Teams Score 10+ (novelty)"
+    outcome_fn: "min(home_score, away_score) >= 10"
+    poisson_fallback: true
+    ui_treatment: novelty_longshot
+    exclude_from_value_bets: true
+    notes: "Built literally per user's explicit request. Essentially without precedent in real football - expect ~0% almost always. UI must label this as the correct output for a long-shot market, not a broken feature."
+
+  # --- BTTS ---
+  btts:
+    category: btts
+    display_name: "Both Teams To Score"
+    outcome_fn: "home_score >= 1 and away_score >= 1"
+
+  # --- 1X2 ---
+  home_win:
+    category: result_1x2
+    display_name: "Home Win"
+    outcome_fn: "home_score > away_score"
+
+  draw:
+    category: result_1x2
+    display_name: "Draw"
+    outcome_fn: "home_score == away_score"
+
+  away_win:
+    category: result_1x2
+    display_name: "Away Win"
+    outcome_fn: "home_score < away_score"
+
+  # --- Corners (requires a validated corners row; excluded from "confident" surfaces
+  # until enough is_validated=1 history accumulates under the new validation rule) ---
+  corners_95:
+    category: corners
+    display_name: "Over 9.5 Corners"
+    outcome_fn: "(home_corners + away_corners) >= 10"
+    requires_table: corners
+
+  corners_105:
+    category: corners
+    display_name: "Over 10.5 Corners"
+    outcome_fn: "(home_corners + away_corners) >= 11"
+    requires_table: corners
+
+  corners_125:
+    category: corners
+    display_name: "Over 12.5 Corners"
+    outcome_fn: "(home_corners + away_corners) >= 13"
+    requires_table: corners
+
+  corners_135:
+    category: corners
+    display_name: "Over 13.5 Corners"
+    outcome_fn: "(home_corners + away_corners) >= 14"
+    requires_table: corners
+
+  corners_145:
+    category: corners
+    display_name: "Over 14.5 Corners"
+    outcome_fn: "(home_corners + away_corners) >= 15"
+    requires_table: corners
+
+# Non-ML, rule-based features (not trained models, documented here for completeness -
+# see models/standings_mismatch.py and models/goalscorer_model.py):
+#   standings_mismatch: rank <= 3 vs rank > table_size - 3, either side, table_size >= 8
+#   anytime_goalscorer: Poisson P(scores >= 1) = 1 - exp(-lambda) per player
+
+training:
+  min_positive_samples: 50
+  min_negative_samples: 50
+  test_holdout_fraction: 0.18
+  chronological_split: ascending   # sort matches ascending by date, hold out the MOST RECENT slice as test

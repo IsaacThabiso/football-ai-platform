@@ -1,0 +1,28 @@
+# Hand-reviewed corrections for known copy-paste artifacts in leagues_raw.txt.
+# Format: find_text|replace_text  (exact substring match, applied in order, before line splitting)
+# This is a small, explicit list - it does not attempt to generically fix arbitrary paste corruption.
+
+international frendliies|international friendlies
+women freindlies|women friendlies
+women s|women's
+Women s|Women's
+WOMEN S|WOMEN'S
+Nations s|Nation's
+qualifiacation|qualification
+Bonsia and herzegonvia|Bosnia and Herzegovina
+Bonsia and Herzegovina|Bosnia and Herzegovina
+bonsai and Herzegovina|Bosnia and Herzegovina
+Nehterlands|Netherlands
+Nothern Ireland|Northern Ireland
+Argenttina|Argentina
+Finalnd|Finland
+Blegian|Belgian
+TURKIE|Turkey
+Philppines|Philippines
+philppines|Philippines
+Metopolitana|Metropolitana
+Divsion|Division
+qualifiacation group|qualification group
+Erovnuli|Erovnuli
+frendliies|friendlies
+freindlies|friendlies

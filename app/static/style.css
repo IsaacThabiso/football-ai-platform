@@ -1,0 +1,45 @@
+:root {
+    --bg: #0f1419; --panel: #1a2129; --border: #2a333d; --text: #e6edf3;
+    --muted: #8b98a5; --accent: #4f9eff; --good: #3fb950; --bad: #f85149; --warn: #d29922;
+}
+* { box-sizing: border-box; }
+body {
+    background: var(--bg); color: var(--text); font-family: -apple-system, Segoe UI, Roboto, sans-serif;
+    margin: 0; line-height: 1.5;
+}
+.topnav {
+    display: flex; gap: 1.25rem; align-items: center; padding: 0.9rem 1.5rem;
+    background: var(--panel); border-bottom: 1px solid var(--border);
+}
+.topnav a { color: var(--muted); text-decoration: none; font-size: 0.92rem; }
+.topnav a:hover { color: var(--text); }
+.topnav .brand { color: var(--accent); font-weight: 700; margin-right: 0.5rem; }
+.container { padding: 1.5rem; max-width: 1200px; margin: 0 auto; }
+h1 { font-size: 1.4rem; margin: 0 0 1rem; }
+h2 { font-size: 1.1rem; color: var(--muted); margin: 1.5rem 0 0.75rem; }
+table { width: 100%; border-collapse: collapse; margin-bottom: 1.5rem; font-size: 0.9rem; }
+th, td { text-align: left; padding: 0.5rem 0.75rem; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-weight: 600; font-size: 0.8rem; text-transform: uppercase; }
+tr:hover { background: rgba(255,255,255,0.03); }
+.badge { display: inline-block; padding: 0.15rem 0.5rem; border-radius: 4px; font-size: 0.78rem; }
+.badge.good { background: rgba(63,185,80,0.15); color: var(--good); }
+.badge.bad { background: rgba(248,81,73,0.15); color: var(--bad); }
+.badge.warn { background: rgba(210,153,34,0.15); color: var(--warn); }
+.badge.novelty { background: rgba(79,158,255,0.12); color: var(--accent); border: 1px dashed var(--accent); }
+.tabs { display: flex; gap: 0.5rem; margin-bottom: 1rem; flex-wrap: wrap; }
+.tabs a {
+    padding: 0.4rem 0.9rem; border-radius: 6px; background: var(--panel); color: var(--muted);
+    text-decoration: none; font-size: 0.85rem; border: 1px solid var(--border);
+}
+.tabs a.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+.muted { color: var(--muted); }
+.empty-state { color: var(--muted); padding: 2rem; text-align: center; border: 1px dashed var(--border); border-radius: 8px; }
+input[type=text], select {
+    background: var(--panel); border: 1px solid var(--border); color: var(--text);
+    padding: 0.5rem 0.75rem; border-radius: 6px; font-size: 0.9rem;
+}
+button {
+    background: var(--accent); color: #fff; border: none; padding: 0.5rem 1rem;
+    border-radius: 6px; cursor: pointer; font-size: 0.9rem;
+}

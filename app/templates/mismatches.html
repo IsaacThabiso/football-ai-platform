@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Standings Mismatches - Football AI{% endblock %}
+{% block content %}
+<h1>Standings Mismatches</h1>
+<p class="muted">Upcoming fixtures where one side sits top-3 and the other bottom-3 of the league table -
+rank mismatches correlate with blowout/high-goal games, so goal-spike probabilities are shown alongside.</p>
+
+{% if results %}
+<table>
+    <thead>
+        <tr>
+            <th>Date</th><th>League</th><th>Home</th><th>Away</th><th>Table size</th>
+            {% for market in goal_spike_markets %}<th>{{ market }}</th>{% endfor %}
+        </tr>
+    </thead>
+    <tbody>
+        {% for item in results %}
+        <tr>
+            <td>{{ item.row.match_date[:16] }}</td>
+            <td class="muted">{{ item.row.league_name }}</td>
+            <td>{{ item.home_side_label }}</td>
+            <td>{{ item.away_side_label }}</td>
+            <td>{{ item.row.table_size }}</td>
+            {% for market in goal_spike_markets %}
+            <td>
+                {% if market in item.predictions %}
+                    <span class="badge good">{{ '%.0f'|format(item.predictions[market] * 100) }}%</span>
+                {% else %}<span class="muted">-</span>{% endif %}
+            </td>
+            {% endfor %}
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+{% else %}
+<div class="empty-state">No mismatches flagged yet - needs standings ingested for at least one league with 8+ teams.</div>
+{% endif %}
+{% endblock %}

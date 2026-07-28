@@ -1,0 +1,36 @@
+"""Bzzoiro Sports Data - primary bulk source (fixtures/odds), no stated rate limit."""
+
+from ingestion.providers.base import BaseProviderAdapter
+
+
+class BzzoiroAdapter(BaseProviderAdapter):
+    provider_name = "bzzoiro"
+
+    def fetch_fixtures(self, date_from: str | None = None, date_to: str | None = None, limit: int = 200, **_):
+        params = {"status": "notstarted", "limit": limit}
+        if date_from:
+            params["date_from"] = date_from
+        if date_to:
+            params["date_to"] = date_to
+        data = self._request("GET", "/api/v2/events/", params=params)
+        if data is None:
+            return []
+        return data if isinstance(data, list) else data.get("results", [])
+
+    def fetch_live_scores(self, limit: int = 50, **_):
+        data = self._request("GET", "/api/v2/events/live/", params={"limit": limit})
+        return (data or {}).get("events", [])
+
+    def fetch_odds(self, event_id: str | None = None, market: str = "1x2", limit: int = 50, **_):
+        if event_id:
+            return self._request("GET", f"/api/v2/events/{event_id}/odds/")
+        return self._request("GET", "/api/v2/odds/best/", params={"market": market, "limit": limit})
+
+    def fetch_predictions_builtin(self, status: str = "upcoming", limit: int = 200, **_):
+        return self._request("GET", "/api/v2/predictions/", params={"status": status, "limit": limit})
+
+    def fetch_stats_detailed(self, event_id: str, **_):
+        return self._request("GET", f"/api/v2/events/{event_id}/stats/")
+
+    def list_leagues(self, limit: int = 200):
+        return self._request("GET", "/api/v2/leagues/", params={"limit": limit})

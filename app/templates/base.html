@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <title>{% block title %}Football AI Platform{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+    <nav class="topnav">
+        <a href="/dashboard" class="brand">Football AI</a>
+        <a href="/dashboard">Dashboard</a>
+        <a href="/goalscorers">Goalscorers</a>
+        <a href="/mismatches">Mismatches</a>
+        <a href="/value-bets">Value Bets</a>
+        <a href="/leagues">Leagues</a>
+        <a href="/star-predictions">Star Predictions</a>
+        <a href="/admin/providers">Providers</a>
+    </nav>
+    <main class="container">
+        {% block content %}{% endblock %}
+    </main>
+</body>
+</html>

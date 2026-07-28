@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}Goalscorers - Football AI{% endblock %}
+{% block content %}
+<h1>Anytime Goalscorers</h1>
+<p class="muted">Statistical model (Poisson: goals-per-90 &times; expected minutes &times; opponent-defense adjustment) +
+cached AI commentary. Not an LLM guess - the probability is always computed first.</p>
+
+{% if matches %}
+{% for match in matches %}
+<div class="card">
+    <strong>{{ match.home_name }} vs {{ match.away_name }}</strong>
+    <span class="muted">{{ match.match_date[:16] }}</span>
+    <table>
+        <thead><tr><th>#</th><th>Player</th><th>Team</th><th>P(scores)</th><th>&lambda; expected goals</th></tr></thead>
+        <tbody>
+            {% for p in match.players %}
+            <tr>
+                <td>{{ p.rank_in_match }}</td>
+                <td>{{ p.player_name }}</td>
+                <td class="muted">{{ p.player_team_name }}</td>
+                <td><span class="badge good">{{ '%.0f'|format(p.probability_score * 100) }}%</span></td>
+                <td>{{ '%.2f'|format(p.lambda_expected_goals) }}</td>
+            </tr>
+            {% if p.narrative_explanation %}
+            <tr><td></td><td colspan="4" class="muted">{{ p.narrative_explanation }}</td></tr>
+            {% endif %}
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endfor %}
+{% else %}
+<div class="empty-state">No goalscorer predictions yet - needs squads + player match stats ingested for upcoming teams.</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,33 @@
+"""Flask app factory. Every route here is read-only against predictions/
+player_goal_predictions/standings_mismatches - only scheduler jobs write to
+those tables (see CLAUDE.md)."""
+
+from flask import Flask
+
+import core.settings  # noqa: F401 - triggers truststore.inject_into_ssl() early
+from core.db import init_db
+
+
+def create_app() -> Flask:
+    app = Flask(__name__)
+    init_db()
+
+    from app.routes.admin import bp as admin_bp
+    from app.routes.api import bp as api_bp
+    from app.routes.dashboard import bp as dashboard_bp
+    from app.routes.goalscorers import bp as goalscorers_bp
+    from app.routes.leagues import bp as leagues_bp
+    from app.routes.mismatches import bp as mismatches_bp
+    from app.routes.star_predictions import bp as star_predictions_bp
+    from app.routes.value_bets import bp as value_bets_bp
+
+    app.register_blueprint(dashboard_bp)
+    app.register_blueprint(value_bets_bp)
+    app.register_blueprint(goalscorers_bp)
+    app.register_blueprint(mismatches_bp)
+    app.register_blueprint(leagues_bp)
+    app.register_blueprint(admin_bp)
+    app.register_blueprint(star_predictions_bp)
+    app.register_blueprint(api_bp)
+
+    return app
