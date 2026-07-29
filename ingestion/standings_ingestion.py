@@ -9,10 +9,15 @@ import logging
 from datetime import date
 
 from core.db import get_connection
-from core.orchestrator import call_specific
+from core.orchestrator import call, call_specific
 from ingestion.common import resolve_team
 
 logger = logging.getLogger(__name__)
+
+# See fixtures_ingestion.py's identical note: empty on purpose until a
+# fallback-tier provider's real standings-row shape is confirmed live.
+_STANDINGS_FALLBACK_NORMALIZERS: dict[str, "callable"] = {}
+_STANDINGS_PRIMARY_PROVIDERS = ("football_data_org", "api_football")
 
 
 def _normalize_football_data_org_standings(raw: list[dict]) -> list[dict]:
@@ -50,6 +55,30 @@ def _normalize_api_football_standings(raw: list[dict]) -> list[dict]:
     return out
 
 
+def _try_standings_fallback(conn, league_id: int, season: str, snapshot_date: str) -> int:
+    """No cross-reference exists yet mapping our internal league_id to any
+    fallback-tier provider's own league/competition ID (sportmonks, sportsapi360,
+    sportsdataio all key standings by their own catalog ID, not ours) - so
+    deliberately no id/season kwargs are passed through. Any candidate whose
+    fetch_standings requires one (all of them, today) safely TypeErrors and
+    gets skipped rather than risk resolving the wrong league under a
+    coincidentally-valid-looking internal ID.
+    """
+    r = call("standings", exclude=_STANDINGS_PRIMARY_PROVIDERS)
+    if not r.ok:
+        return 0
+    normalizer = _STANDINGS_FALLBACK_NORMALIZERS.get(r.provider)
+    if normalizer is None:
+        logger.info(f"standings fallback: {r.provider} answered for league {league_id} but has no normalizer registered yet - skipping")
+        return 0
+    count = 0
+    for row in normalizer(r.data):
+        team_id = resolve_team(conn, row["team_name"], league_id, r.provider, row["provider_team_id"])
+        _upsert_standing(conn, league_id, season, team_id, row, r.provider, snapshot_date)
+        count += 1
+    return count
+
+
 def ingest_standings_for_league(conn, league_id: int, season: str) -> int:
     snapshot_date = date.today().isoformat()
     count = 0
@@ -78,6 +107,9 @@ def ingest_standings_for_league(conn, league_id: int, season: str) -> int:
                     team_id = resolve_team(conn, row["team_name"], league_id, "api_football", row["provider_team_id"])
                     _upsert_standing(conn, league_id, season, team_id, row, "api_football", snapshot_date)
                     count += 1
+
+    if count == 0:
+        count += _try_standings_fallback(conn, league_id, season, snapshot_date)
 
     conn.execute(
         "INSERT INTO league_refresh_state (league_id, last_standings_fetch_at, coverage_status) VALUES (?, datetime('now'), ?) "

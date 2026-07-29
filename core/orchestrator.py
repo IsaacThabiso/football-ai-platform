@@ -66,8 +66,17 @@ class CallResult:
     tried: list = field(default_factory=list)
 
 
-def get_provider_for(capability: str, league: dict | None = None, exclude: tuple = ()) -> Provider | None:
+def get_provider_for(
+    capability: str, league: dict | None = None, exclude: tuple = (), historical: bool = False
+) -> Provider | None:
     candidates = [p for p in registry.for_capability(capability) if p.name not in exclude]
+
+    if not historical:
+        # entitysport's demo key only sees COMPLETED tournaments (providers.yaml:
+        # usable_for: historical_backfill_only) - must never be picked for a
+        # live/upcoming-fixtures request. This was previously documented in a
+        # comment but never actually enforced by code.
+        candidates = [p for p in candidates if "historical_backfill_only" not in (p.usable_for or [])]
 
     if league is not None:
         filtered = []
@@ -116,6 +125,17 @@ def _call_one_provider(provider: Provider, client: Any, capability: str, **kwarg
                 latency_ms=(time.monotonic() - start) * 1000, error_message=str(e),
             )
             return False, None, e
+        except TypeError as e:
+            # Adapters have heterogeneous required kwargs (e.g. sportsdataio's
+            # fetch_fixtures/fetch_standings require competition_id, which a
+            # generic date-scoped caller never passes) - a signature mismatch
+            # here means "this candidate isn't callable with these args", not
+            # a real provider failure, so it must not crash the whole run.
+            record_call(
+                provider.name, capability, status="error",
+                latency_ms=(time.monotonic() - start) * 1000, error_message=f"signature mismatch: {e}",
+            )
+            return False, None, ProviderError(f"{provider.name} incompatible call signature: {e}")
         except ProviderError as e:
             record_call(
                 provider.name, capability, status="error", http_status=e.http_status,
@@ -133,11 +153,18 @@ def _call_one_provider(provider: Provider, client: Any, capability: str, **kwarg
     return False, None, last_error
 
 
-def call(capability: str, league: dict | None = None, **kwargs) -> CallResult:
-    """Try providers for `capability` in priority order until one succeeds or all are exhausted."""
-    tried: list[str] = []
+def call(
+    capability: str, league: dict | None = None, historical: bool = False, exclude: tuple = (), **kwargs
+) -> CallResult:
+    """Try providers for `capability` in priority order until one succeeds or all are exhausted.
+
+    `exclude` seeds providers to skip up front - for a caller that already
+    tried some of them directly via call_specific() and doesn't want a wasted
+    repeat attempt on the same provider before reaching the next candidate.
+    """
+    tried: list[str] = list(exclude)
     while True:
-        provider = get_provider_for(capability, league=league, exclude=tuple(tried))
+        provider = get_provider_for(capability, league=league, exclude=tuple(tried), historical=historical)
         if provider is None:
             return CallResult(ok=False, reason="no_provider_available", tried=tried)
 

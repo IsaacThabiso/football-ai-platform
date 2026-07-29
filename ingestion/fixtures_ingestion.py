@@ -8,7 +8,7 @@ import logging
 from datetime import date, timedelta
 
 from core.db import get_connection
-from core.orchestrator import call_specific
+from core.orchestrator import call, call_specific
 from ingestion.common import resolve_league, resolve_team, upsert_match
 
 logger = logging.getLogger(__name__)
@@ -181,6 +181,35 @@ def _normalize_bzzoiro(raw: list[dict], league_catalog: dict[int, dict] | None =
     return out
 
 
+# The four sources above are queried directly every cycle because they cover
+# deliberately different, complementary league slices - not because they're
+# meant to be each other's only fallback. But if one of them hard-fails for a
+# given day, the run previously just accepted the gap instead of giving any of
+# the OTHER configured fixtures providers (sportmonks/sportsapi360/sportsdataio/
+# sportscore_io - real candidates in providers.yaml; sportsdataio already
+# confirmed to hold a live, authenticating key) a chance via the generic
+# priority-ordered call(). _FIXTURES_FALLBACK_NORMALIZERS is deliberately empty
+# for now: none of those adapters' raw shapes have been confirmed against a
+# real populated response yet (sportsdataio authenticates but is licensed only
+# for the current Champions League season, which isn't populated during the
+# off-season - verified live, not guessed), and guessing a shape wrong is
+# exactly the bug already found and fixed once this session for Bzzoiro. Add
+# an entry here the moment a provider's real shape is ground-truthed.
+_FIXTURES_FALLBACK_NORMALIZERS: dict[str, "callable"] = {}
+_FIXTURES_PRIMARY_PROVIDERS = ("bzzoiro", "api_football", "football_data_org", "openligadb")
+
+
+def _try_fixtures_fallback(conn, results: dict, day_iso: str) -> None:
+    r = call("fixtures", date=day_iso, exclude=_FIXTURES_PRIMARY_PROVIDERS)
+    if not r.ok:
+        return
+    normalizer = _FIXTURES_FALLBACK_NORMALIZERS.get(r.provider)
+    if normalizer is None:
+        logger.info(f"fixtures fallback: {r.provider} answered for {day_iso} but has no normalizer registered yet - skipping")
+        return
+    results[r.provider] = results.get(r.provider, 0) + _ingest_normalized(conn, normalizer(r.data), r.provider)
+
+
 def ingest_tier1_tier2_fixtures(days_ahead: int = 6) -> dict:
     """Date-scoped fixture discovery across every league a provider knows about.
 
@@ -196,6 +225,8 @@ def ingest_tier1_tier2_fixtures(days_ahead: int = 6) -> dict:
                            date_to=(today + timedelta(days=days_ahead)).isoformat())
         if r.ok:
             results["bzzoiro"] = _ingest_normalized(conn, _normalize_bzzoiro(r.data), "bzzoiro")
+        else:
+            _try_fixtures_fallback(conn, results, today.isoformat())
 
         for offset in range(days_ahead + 1):
             d = (today + timedelta(days=offset)).isoformat()
@@ -204,6 +235,8 @@ def ingest_tier1_tier2_fixtures(days_ahead: int = 6) -> dict:
                 results["api_football"] = results.get("api_football", 0) + _ingest_normalized(
                     conn, _normalize_api_football(r.data), "api_football"
                 )
+            else:
+                _try_fixtures_fallback(conn, results, d)
 
         r = call_specific(
             "football_data_org", "fixtures",
@@ -211,6 +244,8 @@ def ingest_tier1_tier2_fixtures(days_ahead: int = 6) -> dict:
         )
         if r.ok:
             results["football_data_org"] = _ingest_normalized(conn, _normalize_football_data_org(r.data), "football_data_org")
+        else:
+            _try_fixtures_fallback(conn, results, today.isoformat())
 
         season = str(today.year if today.month >= 7 else today.year - 1)
         for league_code in ("DE_BUNDESLIGA", "DE_2BUNDESLIGA", "DE_3LIGA"):
