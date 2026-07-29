@@ -27,7 +27,7 @@ def ingest_recent_results(days_back: int = 3) -> dict:
     start = today - timedelta(days=days_back)
     results: dict[str, int] = {}
     try:
-        r = call_specific("bzzoiro", "fixtures", date_from=start.isoformat(), date_to=today.isoformat())
+        r = call_specific("bzzoiro", "fixtures", status="finished", date_from=start.isoformat(), date_to=today.isoformat())
         if r.ok:
             results["bzzoiro"] = _ingest_normalized(conn, _normalize_bzzoiro(r.data), "bzzoiro")
 

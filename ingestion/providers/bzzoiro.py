@@ -6,8 +6,8 @@ from ingestion.providers.base import BaseProviderAdapter
 class BzzoiroAdapter(BaseProviderAdapter):
     provider_name = "bzzoiro"
 
-    def fetch_fixtures(self, date_from: str | None = None, date_to: str | None = None, limit: int = 200, **_):
-        params = {"status": "notstarted", "limit": limit}
+    def fetch_fixtures(self, status: str = "notstarted", date_from: str | None = None, date_to: str | None = None, limit: int = 200, **_):
+        params = {"status": status, "limit": limit}
         if date_from:
             params["date_from"] = date_from
         if date_to:
@@ -16,6 +16,25 @@ class BzzoiroAdapter(BaseProviderAdapter):
         if data is None:
             return []
         return data if isinstance(data, list) else data.get("results", [])
+
+    def fetch_leagues(self, limit: int = 200, **_):
+        """Thin wrapper so `fetch("leagues")` (the orchestrator's dispatch convention)
+        reaches the same endpoint as the pre-existing list_leagues()."""
+        return self.list_leagues(limit=limit)
+
+    def fetch_corners(self, event_id: str, **_):
+        """Confirmed real shape: GET /api/v2/events/{id}/stats/ ->
+        {"stats": {"home": {..., "corner_kicks": N}, "away": {..., "corner_kicks": N}, ...}}.
+        Returns None if the event has no corner_kicks reading on either side -
+        callers must treat that as "no data", not zero corners."""
+        data = self._request("GET", f"/api/v2/events/{event_id}/stats/")
+        if not data:
+            return None
+        stats = data.get("stats") or {}
+        home, away = stats.get("home") or {}, stats.get("away") or {}
+        if "corner_kicks" not in home or "corner_kicks" not in away:
+            return None
+        return {"home_corners": home["corner_kicks"], "away_corners": away["corner_kicks"]}
 
     def fetch_live_scores(self, limit: int = 50, **_):
         data = self._request("GET", "/api/v2/events/live/", params={"limit": limit})

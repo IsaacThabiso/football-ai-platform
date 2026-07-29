@@ -44,12 +44,45 @@ class Provider:
     usable_for: list[str] | None = None
     requires_user_agent: bool = False
     notes: str = ""
+    fallback_env_keys: list[str] = field(default_factory=list)
+    _active_key_index: int = field(default=0, repr=False, compare=False)
+
+    @property
+    def all_api_keys(self) -> list[str]:
+        """Non-empty keys in order: primary first, then configured fallbacks."""
+        keys = []
+        if self.env_key:
+            primary = settings.env_key_for(self.env_key)
+            if primary:
+                keys.append(primary)
+        for fallback_env in self.fallback_env_keys:
+            value = settings.env_key_for(fallback_env)
+            if value:
+                keys.append(value)
+        return keys
+
+    @property
+    def active_key_index(self) -> int:
+        return self._active_key_index
+
+    def reset_key_index(self) -> None:
+        """Called at the start of each fresh call to this provider, so a prior
+        call's key rotation never leaks into an unrelated later call."""
+        self._active_key_index = 0
+
+    def advance_key(self) -> bool:
+        """Move to the next configured key. Returns False if none remain."""
+        if self._active_key_index + 1 < len(self.all_api_keys):
+            self._active_key_index += 1
+            return True
+        return False
 
     @property
     def api_key(self) -> str:
-        if not self.env_key:
+        keys = self.all_api_keys
+        if not keys:
             return ""
-        return settings.env_key_for(self.env_key)
+        return keys[min(self._active_key_index, len(keys) - 1)]
 
     @property
     def is_configured(self) -> bool:
@@ -102,6 +135,7 @@ class ProviderRegistry:
                 usable_for=cfg.get("usable_for"),
                 requires_user_agent=cfg.get("requires_user_agent", False),
                 notes=cfg.get("notes", ""),
+                fallback_env_keys=cfg.get("fallback_env_keys", []) or [],
             )
 
     def get(self, name: str) -> Provider:

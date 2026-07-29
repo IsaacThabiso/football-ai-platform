@@ -2,7 +2,12 @@
 # capabilities vocabulary: fixtures, results, standings, top_scorers, team_info, h2h,
 #   odds, corners, stats_detailed, player_stats, squads, injuries, transfers, coaches,
 #   venues, live_scores, xg, predictions_builtin, llm_narrative, web_search, news,
-#   reference_info
+#   reference_info, leagues
+#
+# fallback_env_keys (optional, per provider): additional .env variable names holding
+# extra keys for the SAME provider/account tier (e.g. multiple free-tier signups).
+# core/orchestrator.py rotates through these - primary first - on an auth/rate-limit
+# shaped failure (401/403/429), before ever falling through to a different provider.
 #
 # status: active (known working / high confidence) | best_effort (trial-limited or
 #   unconfirmed, nothing depends on it) | untested (verdict comes from test_api_keys.py)
@@ -16,9 +21,10 @@ providers:
   bzzoiro:
     display_name: "Bzzoiro Sports Data"
     env_key: BZZOIRO_API_KEY
+    fallback_env_keys: [BZZOIRO_API_KEY_2, BZZOIRO_API_KEY_3]
     base_url: "https://sports.bzzoiro.com"
     auth: {type: header, name: "Authorization", prefix: "Token "}
-    capabilities: [fixtures, results, odds, corners, stats_detailed, predictions_builtin, live_scores]
+    capabilities: [fixtures, results, odds, corners, stats_detailed, predictions_builtin, live_scores, leagues]
     limits: []
     priority: 1
     status: active
@@ -28,6 +34,7 @@ providers:
   football_data_org:
     display_name: "Football-Data.org"
     env_key: FOOTBALL_DATA_API_TOKEN
+    fallback_env_keys: [FOOTBALL_DATA_API_TOKEN_2, FOOTBALL_DATA_API_TOKEN_3]
     base_url: "https://api.football-data.org/v4"
     auth: {type: header, name: "X-Auth-Token", prefix: ""}
     capabilities: [fixtures, results, standings, top_scorers, team_info, h2h]
@@ -41,6 +48,7 @@ providers:
   api_football:
     display_name: "API-Football"
     env_key: API_FOOTBALL_KEY
+    fallback_env_keys: [API_FOOTBALL_KEY_2, API_FOOTBALL_KEY_3]
     base_url: "https://v3.football.api-sports.io"
     auth: {type: header, name: "x-apisports-key", prefix: ""}
     capabilities: [fixtures, results, standings, lineups, stats_detailed, player_stats, odds, injuries, transfers, h2h, squads, coaches, venues, live_scores]
@@ -81,6 +89,7 @@ providers:
   the_odds_api:
     display_name: "The Odds API"
     env_key: THE_ODDS_API_KEY
+    fallback_env_keys: [THE_ODDS_API_KEY_2, THE_ODDS_API_KEY_3]
     base_url: "https://api.the-odds-api.com/v4"
     auth: {type: query, name: apiKey}
     capabilities: [odds]
@@ -94,6 +103,7 @@ providers:
   oddsapi_io:
     display_name: "OddsAPI.io"
     env_key: ODDSAPI_IO_KEY
+    fallback_env_keys: [ODDSAPI_IO_KEY_2, ODDSAPI_IO_KEY_3]
     base_url: "https://oddsapi.io"
     auth: {type: header, name: "x-api-key", prefix: ""}
     capabilities: [odds]
@@ -145,6 +155,7 @@ providers:
   sportsdataio:
     display_name: "SportsDataIO"
     env_key: SPORTSDATAIO_KEY
+    fallback_env_keys: [SPORTSDATAIO_KEY_2, SPORTSDATAIO_KEY_3]
     base_url: "https://api.sportsdata.io/v4/soccer"
     auth: {type: header, name: "Ocp-Apim-Subscription-Key", prefix: ""}
     capabilities: [live_scores, fixtures, standings, player_stats, injuries, odds]
@@ -197,6 +208,7 @@ providers:
   mistral:
     display_name: "Mistral"
     env_key: MISTRAL_API_KEY
+    fallback_env_keys: [MISTRAL_API_KEY_2, MISTRAL_API_KEY_3]
     base_url: "https://api.mistral.ai/v1"
     auth: {type: header, name: "Authorization", prefix: "Bearer "}
     capabilities: [llm_narrative]
@@ -242,6 +254,7 @@ providers:
   gemini:
     display_name: "Gemini"
     env_key: GEMINI_API_KEY
+    fallback_env_keys: [GEMINI_API_KEY_2, GEMINI_API_KEY_3]
     base_url: "https://generativelanguage.googleapis.com/v1beta"
     auth: {type: query, name: key}
     capabilities: [llm_narrative]
@@ -280,6 +293,7 @@ providers:
   exa:
     display_name: "Exa AI Search"
     env_key: EXA_AI_SEARCH_KEY
+    fallback_env_keys: [EXA_AI_SEARCH_KEY_2, EXA_AI_SEARCH_KEY_3]
     base_url: "https://api.exa.ai"
     auth: {type: header, name: "x-api-key", prefix: ""}
     capabilities: [web_search]
@@ -293,6 +307,7 @@ providers:
   tavily:
     display_name: "Tavily"
     env_key: TAVILY_API_KEY
+    fallback_env_keys: [TAVILY_API_KEY_2, TAVILY_API_KEY_3]
     base_url: "https://api.tavily.com"
     auth: {type: body, name: api_key}
     capabilities: [web_search]
@@ -318,6 +333,7 @@ providers:
   serpapi:
     display_name: "SerpAPI"
     env_key: SERPAPI_KEY
+    fallback_env_keys: [SERPAPI_KEY_2, SERPAPI_KEY_3]
     base_url: "https://serpapi.com"
     auth: {type: query, name: api_key}
     capabilities: [web_search]
@@ -331,6 +347,7 @@ providers:
   serpstack:
     display_name: "SerpStack"
     env_key: SERPSTACK_API_KEY
+    fallback_env_keys: [SERPSTACK_API_KEY_2, SERPSTACK_API_KEY_3]
     base_url: "http://api.serpstack.com"
     auth: {type: query, name: access_key}
     capabilities: [web_search]
@@ -378,6 +395,7 @@ providers:
   currentsapi:
     display_name: "CurrentsAPI"
     env_key: CURRENTSAPI_KEY
+    fallback_env_keys: [CURRENTSAPI_KEY_2, CURRENTSAPI_KEY_3]
     base_url: "https://api.currentsapi.services/v1"
     auth: {type: query, name: apiKey}
     capabilities: [news]
@@ -385,6 +403,19 @@ providers:
     priority: 2
     status: active
     test_endpoint: "/latest-news?category=sports"
+
+  newsdata_io:
+    display_name: "NewsData.io"
+    env_key: NEWSDATA_IO_KEY
+    fallback_env_keys: [NEWSDATA_IO_KEY_2, NEWSDATA_IO_KEY_3]
+    base_url: "https://newsdata.io/api/1"
+    auth: {type: query, name: apikey}
+    capabilities: [news]
+    limits: []
+    priority: 3
+    status: untested
+    test_endpoint: "/latest?category=sports"
+    notes: "New provider, not yet exercised - verdict comes from test_api_keys.py."
 
   # --- Low-priority / unconfirmed relevance, kept for compatibility ---
   bigballs:

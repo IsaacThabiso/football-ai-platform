@@ -12,12 +12,17 @@ import time via register_client(); this module never imports the ingestion
 package directly, keeping core/ free of a dependency on ingestion/.
 """
 
+import logging
 import time
 from dataclasses import dataclass, field
 from typing import Any
 
 from core.provider_registry import Provider, registry
 from core.quota_tracker import has_remaining_quota, record_call
+
+logger = logging.getLogger(__name__)
+
+_KEY_ROTATION_STATUSES = (401, 403, 429)
 
 
 class ProviderError(Exception):
@@ -80,6 +85,54 @@ def get_provider_for(capability: str, league: dict | None = None, exclude: tuple
     return None
 
 
+def _call_one_provider(provider: Provider, client: Any, capability: str, **kwargs) -> tuple[bool, Any, ProviderError | None]:
+    """Call `provider`, rotating through its configured fallback keys (never a
+    different provider) on an auth/rate-limit-shaped failure (401/403/429).
+
+    Never logs a key value - only the key's position in the provider's list,
+    per the platform's hard rule against persisting secrets in diagnostics.
+    """
+    provider.reset_key_index()
+    num_keys = len(provider.all_api_keys) or 1
+    last_error: ProviderError | None = None
+
+    for attempt in range(num_keys):
+        start = time.monotonic()
+        try:
+            data = client.fetch(capability, **kwargs)
+        except RateLimitError as e:
+            record_call(
+                provider.name, capability, status="rate_limited", http_status=e.http_status,
+                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e),
+            )
+            last_error = e
+            if attempt + 1 < num_keys and provider.advance_key():
+                logger.info(f"{provider.name}: key #{provider.active_key_index} after rate limit on key #{attempt}")
+                continue
+            return False, None, last_error
+        except ProviderTimeoutError as e:
+            record_call(
+                provider.name, capability, status="timeout",
+                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e),
+            )
+            return False, None, e
+        except ProviderError as e:
+            record_call(
+                provider.name, capability, status="error", http_status=e.http_status,
+                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e),
+            )
+            last_error = e
+            if e.http_status in _KEY_ROTATION_STATUSES and attempt + 1 < num_keys and provider.advance_key():
+                logger.info(f"{provider.name}: key #{provider.active_key_index} after HTTP {e.http_status} on key #{attempt}")
+                continue
+            return False, None, last_error
+        else:
+            record_call(provider.name, capability, status="ok", latency_ms=(time.monotonic() - start) * 1000)
+            return True, data, None
+
+    return False, None, last_error
+
+
 def call(capability: str, league: dict | None = None, **kwargs) -> CallResult:
     """Try providers for `capability` in priority order until one succeeds or all are exhausted."""
     tried: list[str] = []
@@ -94,36 +147,10 @@ def call(capability: str, league: dict | None = None, **kwargs) -> CallResult:
             tried.append(provider.name)
             continue
 
-        start = time.monotonic()
-        try:
-            data = client.fetch(capability, **kwargs)
-        except RateLimitError as e:
-            record_call(
-                provider.name, capability, status="rate_limited", http_status=e.http_status,
-                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e),
-            )
-            tried.append(provider.name)
-            continue
-        except ProviderTimeoutError as e:
-            record_call(
-                provider.name, capability, status="timeout",
-                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e),
-            )
-            tried.append(provider.name)
-            continue
-        except ProviderError as e:
-            record_call(
-                provider.name, capability, status="error", http_status=e.http_status,
-                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e),
-            )
-            tried.append(provider.name)
-            continue
-
-        record_call(
-            provider.name, capability, status="ok",
-            latency_ms=(time.monotonic() - start) * 1000,
-        )
-        return CallResult(ok=True, data=data, provider=provider.name, tried=tried)
+        ok, data, _ = _call_one_provider(provider, client, capability, **kwargs)
+        if ok:
+            return CallResult(ok=True, data=data, provider=provider.name, tried=tried)
+        tried.append(provider.name)
 
 
 def call_specific(provider_name: str, capability: str, **kwargs) -> CallResult:
@@ -144,21 +171,12 @@ def call_specific(provider_name: str, capability: str, **kwargs) -> CallResult:
     if client is None:
         return CallResult(ok=False, provider=provider_name, reason="adapter_not_registered")
 
-    start = time.monotonic()
-    try:
-        data = client.fetch(capability, **kwargs)
-    except RateLimitError as e:
-        record_call(provider_name, capability, status="rate_limited", http_status=e.http_status,
-                    latency_ms=(time.monotonic() - start) * 1000, error_message=str(e))
-        return CallResult(ok=False, provider=provider_name, reason="rate_limited")
-    except ProviderTimeoutError as e:
-        record_call(provider_name, capability, status="timeout",
-                    latency_ms=(time.monotonic() - start) * 1000, error_message=str(e))
-        return CallResult(ok=False, provider=provider_name, reason="timeout")
-    except ProviderError as e:
-        record_call(provider_name, capability, status="error", http_status=e.http_status,
-                    latency_ms=(time.monotonic() - start) * 1000, error_message=str(e))
-        return CallResult(ok=False, provider=provider_name, reason="error")
-
-    record_call(provider_name, capability, status="ok", latency_ms=(time.monotonic() - start) * 1000)
-    return CallResult(ok=True, data=data, provider=provider_name)
+    ok, data, error = _call_one_provider(provider, client, capability, **kwargs)
+    if ok:
+        return CallResult(ok=True, data=data, provider=provider_name)
+    reason = "error"
+    if isinstance(error, RateLimitError):
+        reason = "rate_limited"
+    elif isinstance(error, ProviderTimeoutError):
+        reason = "timeout"
+    return CallResult(ok=False, provider=provider_name, reason=reason)

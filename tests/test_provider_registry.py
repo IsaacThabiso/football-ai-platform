@@ -33,3 +33,39 @@ def test_unconfigured_provider_reports_not_configured():
     # No key ever set for this provider in test env - should be considered unconfigured
     # unless the real .env happens to have one (in which case this documents intent, not a hard fact).
     assert p.env_key == "SPORTSCORE_IO_KEY"
+
+
+def test_fallback_keys_configured_for_bzzoiro():
+    p = registry.get("bzzoiro")
+    assert p.fallback_env_keys == ["BZZOIRO_API_KEY_2", "BZZOIRO_API_KEY_3"]
+
+
+def test_all_api_keys_skips_unset_fallback_slots(monkeypatch):
+    p = registry.get("bzzoiro")
+    monkeypatch.setenv("BZZOIRO_API_KEY", "primary-value")
+    monkeypatch.setenv("BZZOIRO_API_KEY_2", "fallback-value")
+    monkeypatch.delenv("BZZOIRO_API_KEY_3", raising=False)
+    assert p.all_api_keys == ["primary-value", "fallback-value"]
+
+
+def test_advance_key_rotates_then_reports_exhausted(monkeypatch):
+    p = registry.get("bzzoiro")
+    monkeypatch.setenv("BZZOIRO_API_KEY", "primary-value")
+    monkeypatch.setenv("BZZOIRO_API_KEY_2", "fallback-value")
+    monkeypatch.delenv("BZZOIRO_API_KEY_3", raising=False)
+    p.reset_key_index()
+    assert p.api_key == "primary-value"
+    assert p.advance_key() is True
+    assert p.api_key == "fallback-value"
+    assert p.advance_key() is False  # no third key configured
+    assert p.api_key == "fallback-value"  # stays on the last valid key, doesn't go out of range
+
+
+def test_reset_key_index_returns_to_primary(monkeypatch):
+    p = registry.get("bzzoiro")
+    monkeypatch.setenv("BZZOIRO_API_KEY", "primary-value")
+    monkeypatch.setenv("BZZOIRO_API_KEY_2", "fallback-value")
+    p.advance_key()
+    assert p.api_key == "fallback-value"
+    p.reset_key_index()
+    assert p.api_key == "primary-value"

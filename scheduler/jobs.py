@@ -157,8 +157,6 @@ def job_generate_predictions():
                 continue
 
             for market in market_registry.all():
-                if market.requires_table == "corners":
-                    continue  # corners markets need corner features not yet in build_match_features
                 try:
                     _predict_one_market(conn, match_id, market, features, match_row)
                 except Exception as e:

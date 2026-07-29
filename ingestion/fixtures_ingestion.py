@@ -128,30 +128,55 @@ def _normalize_openligadb(raw: list[dict], league_code: str, season: str) -> lis
     return out
 
 
-def _normalize_bzzoiro(raw: list[dict]) -> list[dict]:
-    # Field names are a best-effort guess pending live verification against a
-    # real Bzzoiro response - defensive .get() fallbacks throughout.
+def _bzzoiro_league_catalog() -> dict[int, dict]:
+    """provider_league_id -> {name, country}, fetched fresh per ingestion run.
+
+    Deliberately does NOT default an unknown id to "Unknown" - resolve_league()
+    permanently pins the first mapping it sees for a given provider_league_id,
+    so a wrong guess here would corrupt league_provider_map, not just this run.
+    """
+    r = call_specific("bzzoiro", "leagues", limit=200)
+    if not r.ok or not r.data:
+        return {}
+    results = r.data if isinstance(r.data, list) else r.data.get("results", [])
+    return {
+        lg["id"]: {"name": lg.get("name") or "Unknown", "country": lg.get("country")}
+        for lg in results if lg.get("id") is not None
+    }
+
+
+def _normalize_bzzoiro(raw: list[dict], league_catalog: dict[int, dict] | None = None) -> list[dict]:
+    # Confirmed against a real live Bzzoiro response (event id 5153, MLS):
+    # flat home_team/away_team strings + home_team_id/away_team_id, event_date,
+    # status ("finished"/"notstarted"/...), a flat league_id integer (NOT a
+    # nested league object), home_score/away_score/home_score_ht/away_score_ht.
+    catalog = league_catalog if league_catalog is not None else _bzzoiro_league_catalog()
     out = []
     for ev in raw:
-        home = ev.get("home_team") or ev.get("home") or {}
-        away = ev.get("away_team") or ev.get("away") or {}
-        league = ev.get("league") or {}
-        event_id = ev.get("id") or ev.get("event_id")
-        if not event_id or not home or not away:
+        event_id = ev.get("id")
+        home_name, away_name = ev.get("home_team"), ev.get("away_team")
+        if not event_id or not home_name or not away_name:
+            continue
+        league = catalog.get(ev.get("league_id"))
+        if league is None:
+            # Unknown league id - skip rather than bucket into a fake "Unknown"
+            # league that would merge every distinct Bzzoiro league together.
             continue
         out.append({
             "provider_match_id": event_id,
-            "match_date": ev.get("start_time") or ev.get("date_from") or ev.get("kickoff"),
+            "match_date": ev.get("event_date"),
             "status": ev.get("status"),
-            "league_name": league.get("name") if isinstance(league, dict) else str(league or "Unknown"),
-            "league_country": league.get("country") if isinstance(league, dict) else None,
-            "league_provider_id": league.get("id") if isinstance(league, dict) else None,
-            "home_name": home.get("name") if isinstance(home, dict) else str(home),
-            "home_provider_id": home.get("id") if isinstance(home, dict) else None,
-            "away_name": away.get("name") if isinstance(away, dict) else str(away),
-            "away_provider_id": away.get("id") if isinstance(away, dict) else None,
+            "league_name": league["name"],
+            "league_country": league["country"],
+            "league_provider_id": ev.get("league_id"),
+            "home_name": home_name,
+            "home_provider_id": ev.get("home_team_id"),
+            "away_name": away_name,
+            "away_provider_id": ev.get("away_team_id"),
             "home_score": ev.get("home_score"),
             "away_score": ev.get("away_score"),
+            "home_score_ht": ev.get("home_score_ht"),
+            "away_score_ht": ev.get("away_score_ht"),
         })
     return out
 
