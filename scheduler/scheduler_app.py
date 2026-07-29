@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
@@ -24,7 +25,14 @@ logger = logging.getLogger(__name__)
 
 
 def build_scheduler() -> BackgroundScheduler:
-    scheduler = BackgroundScheduler(timezone="UTC")
+    # A single worker thread: max_instances=1 below only stops one job from
+    # overlapping itself, not two DIFFERENT jobs from running concurrently in
+    # separate threads - which happened live (job_ingest_tier1_tier2_fixtures
+    # and job_ingest_corners both fired at the same instant) and crashed with
+    # "database is locked", since every job shares one SQLite writer. Jobs are
+    # individually quick enough that serializing them is the simpler fix versus
+    # per-call retry/backoff; misfire_grace_time below absorbs the resulting delay.
+    scheduler = BackgroundScheduler(timezone="UTC", executors={"default": ThreadPoolExecutor(1)})
     common = {"max_instances": 1, "coalesce": True, "misfire_grace_time": 300}
 
     scheduler.add_job(jobs.job_ingest_tier1_tier2_fixtures, IntervalTrigger(minutes=15), id="tier1_fixtures", **common)
