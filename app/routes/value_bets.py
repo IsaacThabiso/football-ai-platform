@@ -35,6 +35,41 @@ def value_bets():
             """
         ).fetchall()
 
+        # One aggregate query for every team's FINISHED-match count, instead of
+        # up to 2 COUNT(*) queries per prediction row below - confirmed live
+        # that EXPLAIN QUERY PLAN can't use the composite home/away indexes for
+        # an (home_team_id=? OR away_team_id=?) condition, so at real
+        # prediction volume (~9,700 rows in the 14-day window) the per-row
+        # version made this route hang for minutes instead of loading.
+        team_history_counts: dict[int, int] = {}
+        for row in conn.execute(
+            "SELECT team_id, COUNT(*) AS c FROM ("
+            "  SELECT home_team_id AS team_id FROM matches WHERE status='FINISHED'"
+            "  UNION ALL"
+            "  SELECT away_team_id AS team_id FROM matches WHERE status='FINISHED'"
+            ") GROUP BY team_id"
+        ):
+            team_history_counts[row["team_id"]] = row["c"]
+
+        # Same fix, same reason, for odds: batch the latest odds_value per
+        # (match_id, market) in one query scoped to just this window's ~500-900
+        # matches, instead of one indexed-but-still-a-separate-round-trip query
+        # per prediction row (odds is an append-only time series, 288k+ rows
+        # and growing, so this must stay scoped rather than scan the whole table).
+        match_ids = list({row["match_id"] for row in latest_preds})
+        odds_lookup: dict[tuple[int, str], float] = {}
+        if match_ids:
+            placeholders = ",".join("?" * len(match_ids))
+            for row in conn.execute(
+                f"SELECT match_id, market, odds_value FROM ("
+                f"  SELECT match_id, market, odds_value,"
+                f"         ROW_NUMBER() OVER (PARTITION BY match_id, market ORDER BY fetched_at DESC) AS rn"
+                f"  FROM odds WHERE match_id IN ({placeholders})"
+                f") WHERE rn = 1",
+                match_ids,
+            ):
+                odds_lookup[(row["match_id"], row["market"])] = row["odds_value"]
+
         edges = []
         skipped_no_odds_market = 0
         for row in latest_preds:
@@ -43,28 +78,24 @@ def value_bets():
                 skipped_no_odds_market += 1
                 continue
 
-            for side, team_id in (("home", row["home_id"]), ("away", row["away_id"])):
-                count_row = conn.execute(
-                    "SELECT COUNT(*) AS c FROM matches WHERE (home_team_id=? OR away_team_id=?) AND status='FINISHED'",
-                    (team_id, team_id),
-                ).fetchone()
-                if count_row["c"] < MIN_HISTORY_MATCHES:
-                    break
-            else:
-                odds_row = conn.execute(
-                    "SELECT odds_value FROM odds WHERE match_id=? AND market=? ORDER BY fetched_at DESC LIMIT 1",
-                    (row["match_id"], row["market"]),
-                ).fetchone()
-                if not odds_row:
-                    continue
-                implied = _implied_prob_from_odds(odds_row["odds_value"])
-                edge = row["predicted_probability"] - implied
-                if abs(edge) >= EDGE_THRESHOLD:
-                    edges.append({
-                        "match_date": row["match_date"], "home_name": row["home_name"], "away_name": row["away_name"],
-                        "market": market.display_name, "model_prob": row["predicted_probability"],
-                        "implied_prob": implied, "edge": edge,
-                    })
+            thin_history = any(
+                team_history_counts.get(team_id, 0) < MIN_HISTORY_MATCHES
+                for team_id in (row["home_id"], row["away_id"])
+            )
+            if thin_history:
+                continue
+
+            odds_value = odds_lookup.get((row["match_id"], row["market"]))
+            if odds_value is None:
+                continue
+            implied = _implied_prob_from_odds(odds_value)
+            edge = row["predicted_probability"] - implied
+            if abs(edge) >= EDGE_THRESHOLD:
+                edges.append({
+                    "match_date": row["match_date"], "home_name": row["home_name"], "away_name": row["away_name"],
+                    "market": market.display_name, "model_prob": row["predicted_probability"],
+                    "implied_prob": implied, "edge": edge,
+                })
 
         edges.sort(key=lambda e: abs(e["edge"]), reverse=True)
         edges = edges[:50]

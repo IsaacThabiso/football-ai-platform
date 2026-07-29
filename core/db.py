@@ -304,6 +304,11 @@ CREATE INDEX IF NOT EXISTS idx_matches_away_team ON matches(away_team_id);
 -- of seeking directly to this team's rows, which gets slower as history grows.
 CREATE INDEX IF NOT EXISTS idx_matches_home_status_date ON matches(home_team_id, status, match_date);
 CREATE INDEX IF NOT EXISTS idx_matches_away_status_date ON matches(away_team_id, status, match_date);
+-- Covering indexes for "every team's FINISHED-match count" (value_bets.py's
+-- history-depth check) - status-leading so status='FINISHED' seeks straight
+-- in, and covering (team_id included) so SQLite never touches the base table.
+CREATE INDEX IF NOT EXISTS idx_matches_status_home ON matches(status, home_team_id);
+CREATE INDEX IF NOT EXISTS idx_matches_status_away ON matches(status, away_team_id);
 CREATE INDEX IF NOT EXISTS idx_standings_league_season ON standings(league_id, season, snapshot_date);
 CREATE INDEX IF NOT EXISTS idx_player_match_stats_player ON player_match_stats(player_id);
 CREATE INDEX IF NOT EXISTS idx_odds_match_market ON odds(match_id, market);
