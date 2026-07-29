@@ -29,6 +29,7 @@ def _no_real_db_writes(monkeypatch):
     with the live scheduler process for football.db's single writer slot."""
     monkeypatch.setattr("core.orchestrator.record_call", lambda *a, **k: None)
     monkeypatch.setattr("core.orchestrator.has_remaining_quota", lambda *a, **k: True)
+    monkeypatch.setattr("core.orchestrator.has_any_key_remaining_quota", lambda *a, **k: True)
 
 
 def _make_configured(monkeypatch, provider_name: str, env_key: str):

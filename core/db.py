@@ -271,7 +271,8 @@ CREATE TABLE IF NOT EXISTS api_usage_log (
     http_status INTEGER,
     latency_ms REAL,
     rate_limit_remaining_header TEXT,
-    error_message TEXT
+    error_message TEXT,
+    key_index INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS model_registry (
@@ -324,10 +325,23 @@ def get_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
     return conn
 
 
+def _migrate_additive_columns(conn: sqlite3.Connection) -> None:
+    """CREATE TABLE IF NOT EXISTS above only shapes brand-new tables - it never
+    adds a column to a table that already exists on disk. This is the one
+    place (per this module's own rule) that carries a column added to SCHEMA
+    forward onto an already-existing database, guarded so it's a no-op once
+    applied.
+    """
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(api_usage_log)")}
+    if "key_index" not in existing:
+        conn.execute("ALTER TABLE api_usage_log ADD COLUMN key_index INTEGER NOT NULL DEFAULT 0")
+
+
 def init_db(db_path: Path = DB_PATH) -> None:
     conn = get_connection(db_path)
     try:
         conn.executescript(SCHEMA)
+        _migrate_additive_columns(conn)
         conn.commit()
     finally:
         conn.close()

@@ -5,6 +5,15 @@ must not call record_call() for connection failures that never reached the
 provider (DNS failure, connection refused), since those never consumed real
 quota. Windows are rolling (trailing N seconds from now), not calendar buckets,
 so we never have to guess a provider's exact reset time.
+
+Quota is tracked per (provider_name, key_index), not just per provider_name.
+Each of a provider's configured keys (env_key + fallback_env_keys) is its own
+credential with its own real quota at the provider's end - counting every key's
+calls into one shared bucket meant a provider's fallback keys never actually
+added capacity: once the shared counter hit the limit, has_remaining_quota()
+refused every further call regardless of which key would have served it,
+confirmed live for api_football (2 unused fallback keys, but the shared
+counter alone already blocked all further calls for the day).
 """
 
 import sqlite3
@@ -16,7 +25,7 @@ from core.provider_registry import Provider
 WINDOW_SECONDS = {"minute": 60, "hour": 3600, "day": 86400, "month": 2_592_000}
 
 
-def has_remaining_quota(provider: Provider, conn: sqlite3.Connection | None = None) -> bool:
+def has_remaining_quota(provider: Provider, key_index: int = 0, conn: sqlite3.Connection | None = None) -> bool:
     if not provider.limits:
         return True
     own_conn = conn is None
@@ -26,12 +35,30 @@ def has_remaining_quota(provider: Provider, conn: sqlite3.Connection | None = No
             seconds = WINDOW_SECONDS[limit.window]
             row = conn.execute(
                 "SELECT COUNT(*) AS c FROM api_usage_log "
-                "WHERE provider_name = ? AND called_at >= datetime('now', ?)",
-                (provider.name, f"-{seconds} seconds"),
+                "WHERE provider_name = ? AND key_index = ? AND called_at >= datetime('now', ?)",
+                (provider.name, key_index, f"-{seconds} seconds"),
             ).fetchone()
             if row["c"] >= limit.max_requests:
                 return False
         return True
+    finally:
+        if own_conn:
+            conn.close()
+
+
+def has_any_key_remaining_quota(provider: Provider, conn: sqlite3.Connection | None = None) -> bool:
+    """Provider-level eligibility check: True if the provider has no declared
+    limits, or if AT LEAST ONE of its configured keys still has room. Used
+    wherever the orchestrator decides "is this provider worth trying at all"
+    before it knows which specific key will end up serving the call.
+    """
+    if not provider.limits:
+        return True
+    num_keys = len(provider.all_api_keys) or 1
+    own_conn = conn is None
+    conn = conn or get_connection()
+    try:
+        return any(has_remaining_quota(provider, key_index=i, conn=conn) for i in range(num_keys))
     finally:
         if own_conn:
             conn.close()
@@ -46,6 +73,7 @@ def record_call(
     latency_ms: float | None = None,
     rate_limit_remaining_header: str | None = None,
     error_message: str | None = None,
+    key_index: int = 0,
     conn: sqlite3.Connection | None = None,
 ) -> None:
     own_conn = conn is None
@@ -54,7 +82,7 @@ def record_call(
         conn.execute(
             "INSERT INTO api_usage_log "
             "(provider_name, capability, endpoint, status, http_status, latency_ms, "
-            " rate_limit_remaining_header, error_message) VALUES (?,?,?,?,?,?,?,?)",
+            " rate_limit_remaining_header, error_message, key_index) VALUES (?,?,?,?,?,?,?,?,?)",
             (
                 provider_name,
                 capability,
@@ -64,6 +92,7 @@ def record_call(
                 latency_ms,
                 rate_limit_remaining_header,
                 error_message,
+                key_index,
             ),
         )
         conn.commit()

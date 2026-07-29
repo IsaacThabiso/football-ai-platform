@@ -101,12 +101,28 @@ def ingest_standings_for_league(conn, league_id: int, season: str) -> int:
             (league_id,),
         ).fetchone()
         if af_map:
-            r = call_specific("api_football", "standings", league_id=af_map["provider_league_id"], season=season)
-            if r.ok:
-                for row in _normalize_api_football_standings(r.data):
-                    team_id = resolve_team(conn, row["team_name"], league_id, "api_football", row["provider_team_id"])
-                    _upsert_standing(conn, league_id, season, team_id, row, "api_football", snapshot_date)
-                    count += 1
+            # The year>=July cutoff used to compute `season` assumes every
+            # league labels its season by the year it STARTS in (true for
+            # most of Europe/MLS/Argentina) - but confirmed live via
+            # api_football's own /leagues?search= "current" season flag that
+            # J1 League (Japan) labels its current season by the year it
+            # ENDS in instead (e.g. "2027" for the season underway in July
+            # 2026). Rather than guess which convention a given league
+            # follows, try the heuristic season first and fall back to
+            # heuristic+1 - bounded to exactly one extra call - only when the
+            # first attempt returns nothing.
+            for candidate_season in (season, str(int(season) + 1)):
+                r = call_specific("api_football", "standings", league_id=af_map["provider_league_id"], season=candidate_season)
+                if r.ok:
+                    rows = _normalize_api_football_standings(r.data)
+                    if rows:
+                        for row in rows:
+                            team_id = resolve_team(conn, row["team_name"], league_id, "api_football", row["provider_team_id"])
+                            _upsert_standing(conn, league_id, candidate_season, team_id, row, "api_football", snapshot_date)
+                            count += 1
+                        if candidate_season != season:
+                            logger.info(f"league {league_id}: api_football standings needed season={candidate_season}, not the heuristic {season}")
+                        break
 
     if count == 0:
         count += _try_standings_fallback(conn, league_id, season, snapshot_date)

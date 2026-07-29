@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from core.provider_registry import Provider, registry
-from core.quota_tracker import has_remaining_quota, record_call
+from core.quota_tracker import has_any_key_remaining_quota, has_remaining_quota, record_call
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +89,7 @@ def get_provider_for(
         candidates = filtered
 
     for p in candidates:
-        if has_remaining_quota(p):
+        if has_any_key_remaining_quota(p):
             return p
     return None
 
@@ -106,13 +106,26 @@ def _call_one_provider(provider: Provider, client: Any, capability: str, **kwarg
     last_error: ProviderError | None = None
 
     for attempt in range(num_keys):
+        if not has_remaining_quota(provider, key_index=attempt):
+            # This specific key is already at its own daily/hourly cap - skip
+            # it without spending a real HTTP call (which would either fail
+            # anyway or just pad a counter we already know is full), and try
+            # the next configured key instead. This is what actually makes a
+            # fallback key add capacity rather than just resilience to a
+            # transient 401/429 mid-call.
+            last_error = ProviderError(f"{provider.name} key #{attempt} quota exhausted")
+            if attempt + 1 < num_keys and provider.advance_key():
+                logger.info(f"{provider.name}: key #{provider.active_key_index} - key #{attempt} already at its quota limit")
+                continue
+            return False, None, last_error
+
         start = time.monotonic()
         try:
             data = client.fetch(capability, **kwargs)
         except RateLimitError as e:
             record_call(
                 provider.name, capability, status="rate_limited", http_status=e.http_status,
-                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e),
+                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e), key_index=attempt,
             )
             last_error = e
             if attempt + 1 < num_keys and provider.advance_key():
@@ -122,7 +135,7 @@ def _call_one_provider(provider: Provider, client: Any, capability: str, **kwarg
         except ProviderTimeoutError as e:
             record_call(
                 provider.name, capability, status="timeout",
-                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e),
+                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e), key_index=attempt,
             )
             return False, None, e
         except TypeError as e:
@@ -133,13 +146,13 @@ def _call_one_provider(provider: Provider, client: Any, capability: str, **kwarg
             # a real provider failure, so it must not crash the whole run.
             record_call(
                 provider.name, capability, status="error",
-                latency_ms=(time.monotonic() - start) * 1000, error_message=f"signature mismatch: {e}",
+                latency_ms=(time.monotonic() - start) * 1000, error_message=f"signature mismatch: {e}", key_index=attempt,
             )
             return False, None, ProviderError(f"{provider.name} incompatible call signature: {e}")
         except ProviderError as e:
             record_call(
                 provider.name, capability, status="error", http_status=e.http_status,
-                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e),
+                latency_ms=(time.monotonic() - start) * 1000, error_message=str(e), key_index=attempt,
             )
             last_error = e
             if e.http_status in _KEY_ROTATION_STATUSES and attempt + 1 < num_keys and provider.advance_key():
@@ -147,7 +160,10 @@ def _call_one_provider(provider: Provider, client: Any, capability: str, **kwarg
                 continue
             return False, None, last_error
         else:
-            record_call(provider.name, capability, status="ok", latency_ms=(time.monotonic() - start) * 1000)
+            record_call(
+                provider.name, capability, status="ok",
+                latency_ms=(time.monotonic() - start) * 1000, key_index=attempt,
+            )
             return True, data, None
 
     return False, None, last_error
@@ -191,7 +207,7 @@ def call_specific(provider_name: str, capability: str, **kwargs) -> CallResult:
     provider = registry.get(provider_name)
     if not provider.is_configured:
         return CallResult(ok=False, provider=provider_name, reason="not_configured")
-    if not has_remaining_quota(provider):
+    if not has_any_key_remaining_quota(provider):
         return CallResult(ok=False, provider=provider_name, reason="quota_exhausted")
 
     client = _clients.get(provider_name)

@@ -63,3 +63,15 @@ class ApiFootballAdapter(BaseProviderAdapter):
         from fetch_player_stats, which is season-aggregate)."""
         data = self._request("GET", "/fixtures/players", params={"fixture": fixture_id})
         return (data or {}).get("response", [])
+
+    def list_leagues(self, search: str | None = None, country: str | None = None):
+        """Not a declared capability - a diagnostic/one-off lookup (mirrors
+        football_data_org.py's list_competitions()) for manually resolving a
+        specific league's real id, rather than a blind bulk catalog pull."""
+        params = {}
+        if search:
+            params["search"] = search
+        if country:
+            params["country"] = country
+        data = self._request("GET", "/leagues", params=params)
+        return (data or {}).get("response", [])
