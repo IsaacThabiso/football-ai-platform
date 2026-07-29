@@ -83,8 +83,13 @@ class BaseProviderAdapter:
         if resp.status_code == 429:
             raise RateLimitError(f"{self.provider_name} rate limited", headers=dict(resp.headers))
         if resp.status_code >= 400:
+            # 200 chars previously silently truncated a real error message mid-
+            # sentence (odds_api_io's "Allowed: X, Y" bookmaker list landed past
+            # that cutoff for one message template but not another), breaking
+            # logic that parsed the message. Not unbounded - still a diagnostic
+            # message, not a full page body - just less trigger-happy about it.
             raise ProviderError(
-                f"{self.provider_name} HTTP {resp.status_code}: {resp.text[:200]}",
+                f"{self.provider_name} HTTP {resp.status_code}: {resp.text[:500]}",
                 http_status=resp.status_code,
             )
         try:

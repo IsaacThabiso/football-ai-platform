@@ -3,8 +3,22 @@ auth/rate-limit-shaped failure (401/403/429) before ever trying a different
 provider - and that it never logs a raw key value while doing so.
 """
 
+import pytest
+
 from core.orchestrator import ProviderError, RateLimitError, _call_one_provider
 from core.provider_registry import registry
+
+
+@pytest.fixture(autouse=True)
+def _no_real_db_writes(monkeypatch):
+    """_call_one_provider logs every attempt via quota_tracker.record_call,
+    which writes to the real football.db by default (no DB is threaded through
+    this call path). These tests exercise orchestration logic, not logging
+    persistence, and the real DB may have a live scheduler process writing to
+    it concurrently - contending for SQLite's single writer slot and failing
+    with "database is locked" (confirmed reproducible, not just a timing fluke).
+    """
+    monkeypatch.setattr("core.orchestrator.record_call", lambda *a, **k: None)
 
 
 class _FakeClient:

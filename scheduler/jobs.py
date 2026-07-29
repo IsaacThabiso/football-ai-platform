@@ -9,7 +9,12 @@ from features.team_features import build_match_features
 from ingestion.corners_ingestion import ingest_corners_for_finished_matches
 from ingestion.fixtures_ingestion import ingest_tier1_tier2_fixtures
 from ingestion.league_rotation import run_rotation
-from ingestion.odds_ingestion import ingest_bzzoiro_odds, ingest_the_odds_api
+from ingestion.odds_ingestion import (
+    ingest_bzzoiro_odds,
+    ingest_odds_api_io_odds,
+    ingest_oddsapi_io_odds,
+    ingest_the_odds_api,
+)
 from ingestion.player_stats_ingestion import ingest_player_stats_for_recent_finished_matches
 from ingestion.results_ingestion import ingest_recent_results
 from ingestion.squads_ingestion import ingest_squads_for_upcoming_teams
@@ -50,7 +55,10 @@ def job_ingest_corners():
 
 
 def job_ingest_odds():
-    logger.info(f"odds: the_odds_api={ingest_the_odds_api()}, bzzoiro={ingest_bzzoiro_odds()}")
+    logger.info(
+        f"odds: the_odds_api={ingest_the_odds_api()}, bzzoiro={ingest_bzzoiro_odds()}, "
+        f"oddsapi_io={ingest_oddsapi_io_odds()}, odds_api_io={ingest_odds_api_io_odds()}"
+    )
 
 
 def job_refresh_standings_tier1():

@@ -19,6 +19,7 @@ from ingestion.providers.llm.openai_compatible import (
     PerplexityAdapter,
 )
 from ingestion.providers.news.news_providers import CurrentsApiAdapter, GNewsAdapter, NewsApiAdapter
+from ingestion.providers.odds_api_io import OddsApiIoV3Adapter
 from ingestion.providers.oddsapi_io import OddsApiIoAdapter
 from ingestion.providers.openligadb import OpenLigaDBAdapter
 from ingestion.providers.rapidapi_sofascore import RapidApiSofascoreAdapter
@@ -40,7 +41,7 @@ from ingestion.providers.wikipedia import WikipediaAdapter
 
 _ADAPTER_CLASSES = [
     BzzoiroAdapter, ApiFootballAdapter, FootballDataOrgAdapter, OpenLigaDBAdapter,
-    TheSportsDBAdapter, TheOddsApiAdapter, OddsApiIoAdapter, RapidApiSofascoreAdapter,
+    TheSportsDBAdapter, TheOddsApiAdapter, OddsApiIoAdapter, OddsApiIoV3Adapter, RapidApiSofascoreAdapter,
     WikipediaAdapter, SportmonksAdapter, EntitySportAdapter, SportsApi360Adapter,
     SportsDataIOAdapter, SportscoreIoAdapter,
     MistralAdapter, OpenRouterAdapter, GroqAdapter, NvidiaAdapter, GeminiAdapter, PerplexityAdapter,

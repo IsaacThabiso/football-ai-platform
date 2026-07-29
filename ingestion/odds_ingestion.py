@@ -63,7 +63,119 @@ def ingest_the_odds_api(league_names: list[str] | None = None) -> int:
                                 selection = f"{outcome['name']} {outcome['point']}"
                             _store_odds(conn, match_id, book["title"], market["key"], selection, outcome["price"], "the_odds_api")
                             count += 1
-        conn.commit()
+            conn.commit()  # per-league, not once at the end - see ingest_oddsapi_io_odds for why
+    finally:
+        conn.close()
+    return count
+
+
+RELEVANT_ODDSAPI_IO_MARKET_TYPES = {"1x2", "bothteamsscore", "totals"}
+
+
+def _build_oddsapi_io_market_catalog() -> dict[int, dict]:
+    """OddsPapi identifies markets/outcomes by numeric ID, not name - /v4/markets
+    is the ~33k-row catalog that resolves them. Flattened by outcomeId (globally
+    unique across the catalog), fetched fresh per ingestion run."""
+    r = call_specific("oddsapi_io", "markets")
+    if not r.ok or not r.data:
+        return {}
+    catalog: dict[int, dict] = {}
+    for market in r.data:
+        for outcome in market.get("outcomes", []):
+            catalog[outcome["outcomeId"]] = {
+                "market_type": market.get("marketType"),
+                "handicap": market.get("handicap"),
+                "outcome_name": outcome.get("outcomeName"),
+            }
+    return catalog
+
+
+def ingest_oddsapi_io_odds(days_ahead: int = 3) -> int:
+    conn = get_connection()
+    count = 0
+    try:
+        catalog = _build_oddsapi_io_market_catalog()
+        if not catalog:
+            return 0
+        today = date.today()
+        r = call_specific(
+            "oddsapi_io", "fixtures",
+            date_from=today.isoformat(), date_to=(today + timedelta(days=days_ahead)).isoformat(),
+        )
+        if not r.ok or not r.data:
+            return 0
+        for fx in r.data:
+            home, away = fx.get("participant1Name"), fx.get("participant2Name")
+            if not home or not away:
+                continue
+            match_id = _find_match(conn, home, away, (fx.get("startTime") or "")[:10] or None)
+            if not match_id:
+                continue
+            odds_r = call_specific("oddsapi_io", "odds", fixture_id=fx["fixtureId"])
+            if not odds_r.ok or not odds_r.data:
+                continue
+            for bookmaker, book_data in (odds_r.data.get("bookmakerOdds") or {}).items():
+                for market_data in (book_data.get("markets") or {}).values():
+                    for outcome_id_str, outcome_data in (market_data.get("outcomes") or {}).items():
+                        meta = catalog.get(int(outcome_id_str))
+                        if not meta or meta["market_type"] not in RELEVANT_ODDSAPI_IO_MARKET_TYPES:
+                            continue
+                        for player_entry in (outcome_data.get("players") or {}).values():
+                            price = player_entry.get("price")
+                            if price is None:
+                                continue
+                            selection = meta["outcome_name"]
+                            if meta["market_type"] == "totals" and meta["handicap"]:
+                                selection = f"{selection} {meta['handicap']}"
+                            _store_odds(conn, match_id, bookmaker, meta["market_type"], selection, float(price), "oddsapi_io")
+                            count += 1
+            # Per-fixture commit, not one at the very end: call_specific() logs to
+            # api_usage_log on its own connection, and this loop makes a network
+            # call per fixture - holding a write transaction open across it
+            # contends with that logging connection (see corners_ingestion.py's
+            # near-identical "database is locked" bug for the full explanation).
+            conn.commit()
+    finally:
+        conn.close()
+    return count
+
+
+def ingest_odds_api_io_odds() -> int:
+    """Odds-API.io. Only handles the market row shapes confirmed live
+    (moneyline: home/draw/away keys, BTTS: yes/no keys) - rows with a 'label'
+    key (Correct Score and similar) are skipped rather than guessed at,
+    since their shape wasn't confirmed against a real response."""
+    conn = get_connection()
+    count = 0
+    try:
+        r = call_specific("odds_api_io", "events", sport="football")
+        if not r.ok or not r.data:
+            return 0
+        pending = [e for e in r.data if e.get("status") == "pending"]
+        for ev in pending:
+            home, away = ev.get("home"), ev.get("away")
+            if not home or not away:
+                continue
+            match_id = _find_match(conn, home, away, (ev.get("date") or "")[:10] or None)
+            if not match_id:
+                continue
+            odds_r = call_specific("odds_api_io", "odds", event_id=ev["id"])
+            if not odds_r.ok or not odds_r.data:
+                continue
+            for bookmaker, markets in (odds_r.data.get("bookmakers") or {}).items():
+                for market in markets:
+                    market_name = market.get("name")
+                    for outcome_row in market.get("odds", []):
+                        if "label" in outcome_row:
+                            continue
+                        for selection, price in outcome_row.items():
+                            try:
+                                price_val = float(price)
+                            except (TypeError, ValueError):
+                                continue
+                            _store_odds(conn, match_id, bookmaker, market_name, selection, price_val, "odds_api_io")
+                            count += 1
+            conn.commit()  # per-event, not once at the end - see the comment in ingest_oddsapi_io_odds
     finally:
         conn.close()
     return count
@@ -101,3 +213,5 @@ if __name__ == "__main__":
     import ingestion.providers  # noqa: F401
     print("the_odds_api:", ingest_the_odds_api())
     print("bzzoiro:", ingest_bzzoiro_odds())
+    print("oddsapi_io:", ingest_oddsapi_io_odds())
+    print("odds_api_io:", ingest_odds_api_io_odds())
