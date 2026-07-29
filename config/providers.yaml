@@ -101,32 +101,32 @@ providers:
     notes: "Odds only, no fixtures/stats. Only last few days of odds, 1 sport at a time."
 
   oddsapi_io:
-    display_name: "OddsAPI.io"
+    display_name: "OddsPapi"
     env_key: ODDSAPI_IO_KEY
     fallback_env_keys: [ODDSAPI_IO_KEY_2, ODDSAPI_IO_KEY_3]
-    base_url: "https://oddsapi.io"
-    auth: {type: header, name: "x-api-key", prefix: ""}
+    base_url: "https://api.oddspapi.io"
+    auth: {type: query, name: apiKey}
     capabilities: [odds]
     limits:
       - {window: month, max_requests: 250}   # per user-confirmed free-plan docs: 250 req/month
     priority: 16
-    status: untested
+    status: active
     test_endpoint: "/v4/sports"
-    notes: "Base URL/path structure previously unconfirmed. User has since confirmed the real free-plan limit (250/month, pre-game REST API, historical data) - still marked untested pending scripts/test_api_keys.py confirming the actual endpoint shape."
+    notes: "Real brand is 'OddsPapi' (oddspapi.io) - config previously guessed the wrong base_url (oddsapi.io, no 'p') and auth (header instead of query apiKey). Confirmed via https://oddspapi.io/us/docs: host api.oddspapi.io, apiKey query param, e.g. /v4/tournaments?sportId=10&apiKey=..."
 
   odds_api_io:
-    display_name: "Odds-API (odds-api.io)"
+    display_name: "Odds-API.io"
     env_key: ODDS_API_IO_KEY
     fallback_env_keys: [ODDS_API_IO_KEY_2, ODDS_API_IO_KEY_3]
-    base_url: "https://odds-api.io"
+    base_url: "https://api.odds-api.io/v3"
     auth: {type: query, name: apiKey}
     capabilities: [odds]
     limits:
-      - {window: day, max_requests: 500}   # per user-confirmed free-plan docs: 100/hour, 500/day
+      - {window: day, max_requests: 500}   # confirmed free-plan docs: 100/hour, 500/day, 2 recreational bookmakers
     priority: 17
-    status: untested
-    test_endpoint: "/v1/sports"
-    notes: "Distinct service from both the_odds_api (api.the-odds-api.com) and oddsapi_io (oddsapi.io) - similar branding, different domain and quota shape (2 recreational bookmakers, 100/hr, 500/day). Auth scheme is a guess pending scripts/test_api_keys.py."
+    status: active
+    test_endpoint: "/sports"
+    notes: "Distinct service from both the_odds_api (api.the-odds-api.com) and oddsapi_io/OddsPapi (api.oddspapi.io) - similar branding, different domain and quota shape. Confirmed via https://docs.odds-api.io/: host api.odds-api.io/v3, apiKey query param, /sports needs no auth (used here as a lightweight connectivity check; the key itself is still required by other endpoints)."
 
   rapidapi_sofascore:
     display_name: "SofaScore (via RapidAPI)"
