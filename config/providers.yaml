@@ -108,11 +108,25 @@ providers:
     auth: {type: header, name: "x-api-key", prefix: ""}
     capabilities: [odds]
     limits:
-      - {window: day, max_requests: 50}   # self-imposed conservative cap, exact free-plan quota unclear
+      - {window: month, max_requests: 250}   # per user-confirmed free-plan docs: 250 req/month
     priority: 16
     status: untested
     test_endpoint: "/v4/sports"
-    notes: "Base URL/path structure unconfirmed - every guessed path 404s with a generic openresty page. Needs manual doc lookup before depending on this; The Odds API + Bzzoiro already cover odds so this isn't blocking."
+    notes: "Base URL/path structure previously unconfirmed. User has since confirmed the real free-plan limit (250/month, pre-game REST API, historical data) - still marked untested pending scripts/test_api_keys.py confirming the actual endpoint shape."
+
+  odds_api_io:
+    display_name: "Odds-API (odds-api.io)"
+    env_key: ODDS_API_IO_KEY
+    fallback_env_keys: [ODDS_API_IO_KEY_2, ODDS_API_IO_KEY_3]
+    base_url: "https://odds-api.io"
+    auth: {type: query, name: apiKey}
+    capabilities: [odds]
+    limits:
+      - {window: day, max_requests: 500}   # per user-confirmed free-plan docs: 100/hour, 500/day
+    priority: 17
+    status: untested
+    test_endpoint: "/v1/sports"
+    notes: "Distinct service from both the_odds_api (api.the-odds-api.com) and oddsapi_io (oddsapi.io) - similar branding, different domain and quota shape (2 recreational bookmakers, 100/hr, 500/day). Auth scheme is a guess pending scripts/test_api_keys.py."
 
   rapidapi_sofascore:
     display_name: "SofaScore (via RapidAPI)"
