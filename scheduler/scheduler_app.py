@@ -40,7 +40,11 @@ def build_scheduler() -> BackgroundScheduler:
     scheduler.add_job(jobs.job_update_results, IntervalTrigger(minutes=30), id="update_results", **common)
     scheduler.add_job(jobs.job_settle_predictions, IntervalTrigger(minutes=30), id="settle_predictions", **common)
     scheduler.add_job(jobs.job_ingest_corners, IntervalTrigger(minutes=45), id="ingest_corners", **common)
-    scheduler.add_job(jobs.job_ingest_odds, IntervalTrigger(minutes=20), id="ingest_odds", **common)
+    # Was every 20 minutes - moved to once daily. oddsapi_io/odds_api_io were
+    # getting rate-limited on nearly every call at that cadence (confirmed live
+    # in scheduler2.log: dozens of consecutive key-rotation lines per cycle),
+    # burning through both the primary and fallback key's quota every day.
+    scheduler.add_job(jobs.job_ingest_odds, CronTrigger(hour=2, minute=0), id="ingest_odds", **common)
     scheduler.add_job(jobs.job_refresh_standings_tier1, CronTrigger(hour=4, minute=0), id="standings_tier1", **common)
     scheduler.add_job(jobs.job_refresh_standings_tier2, CronTrigger(day_of_week="mon,thu", hour=5), id="standings_tier2", **common)
     scheduler.add_job(jobs.job_run_standings_mismatch_scan, CronTrigger(hour=4, minute=30), id="mismatch_scan", **common)
