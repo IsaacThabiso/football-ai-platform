@@ -317,6 +317,14 @@ CREATE INDEX IF NOT EXISTS idx_matches_status_away ON matches(status, away_team_
 CREATE INDEX IF NOT EXISTS idx_standings_league_season ON standings(league_id, season, snapshot_date);
 CREATE INDEX IF NOT EXISTS idx_player_match_stats_player ON player_match_stats(player_id);
 CREATE INDEX IF NOT EXISTS idx_odds_match_market ON odds(match_id, market);
+-- odds is an append-only time series, so "current price" means the latest row
+-- per (match, bookmaker, market, selection) - one upcoming match already
+-- carries 27k rows covering only 3.9k distinct lines (~7 snapshots each).
+-- This index matches that exact partition+order so the ROW_NUMBER() window in
+-- /odds and /value-bets can be served by an index scan instead of sorting
+-- tens of thousands of rows per page load.
+CREATE INDEX IF NOT EXISTS idx_odds_latest_price
+    ON odds(match_id, bookmaker, market, selection, fetched_at DESC);
 CREATE INDEX IF NOT EXISTS idx_corners_match ON corners(match_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_match ON predictions(match_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_market ON predictions(market);

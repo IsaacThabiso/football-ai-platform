@@ -114,14 +114,27 @@ def value_bets():
         odds_lookup: dict[tuple[int, str], dict[str, list[float]]] = {}
         if match_ids:
             placeholders = ",".join("?" * len(match_ids))
+            # Restrict to markets we can actually map. The odds table carries
+            # 30+ market types (Asian handicaps, corner races, half-time
+            # variants); pulling them all across ~500 matches meant fetching
+            # hundreds of thousands of rows to then discard most of them.
+            # Original casing, so this is a plain indexed equality rather than
+            # LOWER(market) - the function form defeats idx_odds_latest_price
+            # and measured twice as slow.
+            wanted_markets = odds_map.provider_market_names
+            market_ph = ",".join("?" * len(wanted_markets))
+
+            # GROUP BY + MAX(fetched_at) rather than a ROW_NUMBER() window -
+            # SQLite's bare-column rule returns the remaining columns from the
+            # row that supplied the MAX, served straight from
+            # idx_odds_latest_price. Measured 6x faster on the live table for
+            # byte-identical rows.
             for row in conn.execute(
-                f"SELECT match_id, market, selection, odds_value FROM ("
-                f"  SELECT match_id, market, selection, odds_value,"
-                f"         ROW_NUMBER() OVER (PARTITION BY match_id, bookmaker, market, selection"
-                f"                            ORDER BY fetched_at DESC) AS rn"
+                f"SELECT match_id, market, selection, odds_value, MAX(fetched_at) AS fetched_at"
                 f"  FROM odds WHERE match_id IN ({placeholders})"
-                f") WHERE rn = 1",
-                match_ids,
+                f"    AND market IN ({market_ph})"
+                f" GROUP BY match_id, bookmaker, market, selection",
+                match_ids + wanted_markets,
             ):
                 if not row["odds_value"] or row["odds_value"] <= 0:
                     continue

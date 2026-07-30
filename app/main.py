@@ -18,10 +18,12 @@ def create_app() -> Flask:
     from app.routes.goalscorers import bp as goalscorers_bp
     from app.routes.leagues import bp as leagues_bp
     from app.routes.mismatches import bp as mismatches_bp
+    from app.routes.odds import bp as odds_bp
     from app.routes.star_predictions import bp as star_predictions_bp
     from app.routes.value_bets import bp as value_bets_bp
 
     app.register_blueprint(dashboard_bp)
+    app.register_blueprint(odds_bp)
     app.register_blueprint(value_bets_bp)
     app.register_blueprint(goalscorers_bp)
     app.register_blueprint(mismatches_bp)

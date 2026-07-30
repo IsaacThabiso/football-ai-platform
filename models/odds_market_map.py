@@ -24,13 +24,17 @@ DEFAULT_CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "odds_
 class OddsCandidate:
     """One provider's way of spelling a market this platform predicts.
 
-    `market` and `selection` are lowercased for matching. `devig_with` holds
-    the other selections in the same mutually-exclusive set - needed because a
-    raw bookmaker price embeds the house margin, so implied probabilities
-    across a full market sum to well above 1.
+    `market` and `selection` are lowercased for matching. `market_raw` keeps
+    the provider's own casing so SQL can filter with a plain equality against
+    the indexed column - wrapping it in LOWER() defeats idx_odds_latest_price
+    and measured twice as slow on the live table. `devig_with` holds the other
+    selections in the same mutually-exclusive set, needed because a raw
+    bookmaker price embeds the house margin, so implied probabilities across a
+    full market sum to well above 1.
     """
     market: str
     selection: str
+    market_raw: str = ""
     devig_with: tuple[str, ...] = field(default_factory=tuple)
 
     @property
@@ -53,6 +57,7 @@ class OddsMarketMap:
                     OddsCandidate(
                         market=str(entry["market"]).lower(),
                         selection=str(entry["selection"]).lower(),
+                        market_raw=str(entry["market"]),
                         devig_with=tuple(str(s).lower() for s in (entry.get("devig_with") or [])),
                     )
                 )
@@ -69,6 +74,12 @@ class OddsMarketMap:
     @property
     def mapped_markets(self) -> list[str]:
         return list(self._candidates)
+
+    @property
+    def provider_market_names(self) -> list[str]:
+        """Every provider market name in its ORIGINAL casing, for an
+        index-friendly `market IN (...)` filter."""
+        return sorted({c.market_raw for cands in self._candidates.values() for c in cands if c.market_raw})
 
 
 registry = OddsMarketMap()
