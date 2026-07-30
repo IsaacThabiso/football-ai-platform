@@ -101,6 +101,35 @@ def record_call(
             conn.close()
 
 
+def usage_fraction(provider: Provider, conn: sqlite3.Connection | None = None) -> float:
+    """How much of this provider's tightest window is already spent, 0.0-1.0.
+
+    Lets a caller yield scarce budget to capabilities that only this provider
+    can serve. Returns 0.0 for providers with no configured limit.
+    """
+    if not provider.limits:
+        return 0.0
+    own_conn = conn is None
+    conn = conn or get_connection()
+    try:
+        n_keys = max(len(provider.all_api_keys), 1)
+        worst = 0.0
+        for limit in provider.limits:
+            seconds = WINDOW_SECONDS[limit.window]
+            row = conn.execute(
+                "SELECT COUNT(*) AS c FROM api_usage_log "
+                "WHERE provider_name = ? AND called_at >= datetime('now', ?)",
+                (provider.name, f"-{seconds} seconds"),
+            ).fetchone()
+            capacity = limit.max_requests * n_keys
+            if capacity > 0:
+                worst = max(worst, row["c"] / capacity)
+        return min(worst, 1.0)
+    finally:
+        if own_conn:
+            conn.close()
+
+
 def remaining_quota_summary(provider: Provider, conn: sqlite3.Connection | None = None) -> dict:
     """Used-vs-max per configured window, for the /admin/providers page.
 

@@ -53,7 +53,13 @@ def build_scheduler() -> BackgroundScheduler:
     scheduler.add_job(jobs.job_refresh_standings_tier1, CronTrigger(hour=4, minute=0), id="standings_tier1", **common)
     scheduler.add_job(jobs.job_refresh_standings_tier2, CronTrigger(day_of_week="mon,thu", hour=5), id="standings_tier2", **common)
     scheduler.add_job(jobs.job_run_standings_mismatch_scan, CronTrigger(hour=4, minute=30), id="mismatch_scan", **common)
-    scheduler.add_job(jobs.job_ingest_squads_and_player_stats, CronTrigger(hour=3), id="squads_player_stats", **common)
+    # Every 3 hours rather than once at 03:00. This is the only feed for
+    # player_match_stats, which the goalscorer model needs, and it had a
+    # 304-match backlog it could never clear at one pass per day - especially
+    # since a single daily run competed with whatever quota the fixture sweeps
+    # had already spent. Each pass is bounded, so the extra runs just work
+    # through the backlog whenever budget is available.
+    scheduler.add_job(jobs.job_ingest_squads_and_player_stats, IntervalTrigger(hours=3), id="squads_player_stats", **common)
     scheduler.add_job(jobs.job_generate_predictions, IntervalTrigger(minutes=30), id="generate_predictions", **common)
     scheduler.add_job(jobs.job_retrain_models, CronTrigger(day_of_week="sun", hour=3), id="retrain_models", **common)
     scheduler.add_job(jobs.job_test_provider_health, CronTrigger(hour=1), id="provider_health", **common)

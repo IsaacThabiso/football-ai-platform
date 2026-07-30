@@ -9,9 +9,16 @@ from datetime import date, timedelta
 
 from core.db import get_connection
 from core.orchestrator import call, call_specific
+from core.provider_registry import registry
+from core.quota_tracker import usage_fraction
 from ingestion.common import resolve_league, resolve_team, upsert_match
 
 logger = logging.getLogger(__name__)
+
+# Share of API-Football's daily budget that fixture sweeps may consume. The
+# remainder is held back for player_match_stats, injuries and lineups, which
+# no other configured provider can serve.
+API_FOOTBALL_FIXTURES_BUDGET = 0.5
 
 STATUS_MAP = {
     # Normalize each provider's own status vocabulary to ours.
@@ -228,15 +235,27 @@ def ingest_tier1_tier2_fixtures(days_ahead: int = 6) -> dict:
         else:
             _try_fixtures_fallback(conn, results, today.isoformat())
 
-        for offset in range(days_ahead + 1):
-            d = (today + timedelta(days=offset)).isoformat()
-            r = call_specific("api_football", "fixtures", date=d)
-            if r.ok:
-                results["api_football"] = results.get("api_football", 0) + _ingest_normalized(
-                    conn, _normalize_api_football(r.data), "api_football"
-                )
-            else:
-                _try_fixtures_fallback(conn, results, d)
+        # API-Football is the ONLY source for player_match_stats, injuries and
+        # lineups, but it's capped at 100/day per key and this loop spends one
+        # call per day-offset on every cycle. Measured over 24h: 131 of 200
+        # calls went to fixtures while player_match_stats got exactly 1, so the
+        # goalscorer model could never obtain the stats it needs. Fixtures are
+        # already covered by Bzzoiro (no limit), football-data.org and
+        # OpenLigaDB, so this yields once the budget is half spent rather than
+        # crowding out the capabilities nothing else can supply.
+        if usage_fraction(registry.get("api_football")) < API_FOOTBALL_FIXTURES_BUDGET:
+            for offset in range(days_ahead + 1):
+                d = (today + timedelta(days=offset)).isoformat()
+                r = call_specific("api_football", "fixtures", date=d)
+                if r.ok:
+                    results["api_football"] = results.get("api_football", 0) + _ingest_normalized(
+                        conn, _normalize_api_football(r.data), "api_football"
+                    )
+                else:
+                    _try_fixtures_fallback(conn, results, d)
+        else:
+            logger.info("api_football fixtures skipped - reserving remaining quota for player stats/injuries")
+            results["api_football"] = results.get("api_football", 0)
 
         r = call_specific(
             "football_data_org", "fixtures",
