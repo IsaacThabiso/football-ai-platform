@@ -45,6 +45,11 @@ def build_scheduler() -> BackgroundScheduler:
     # in scheduler2.log: dozens of consecutive key-rotation lines per cycle),
     # burning through both the primary and fallback key's quota every day.
     scheduler.add_job(jobs.job_ingest_odds, CronTrigger(hour=2, minute=0), id="ingest_odds", **common)
+    # Every 6 hours rather than continuously: team news genuinely changes
+    # through the week (injuries, suspensions, lineup leaks), but each run
+    # spends real search/news quota, and research_ingestion skips fixtures
+    # already covered inside its TTL so repeat runs are cheap.
+    scheduler.add_job(jobs.job_ingest_match_research, IntervalTrigger(hours=6), id="ingest_research", **common)
     scheduler.add_job(jobs.job_refresh_standings_tier1, CronTrigger(hour=4, minute=0), id="standings_tier1", **common)
     scheduler.add_job(jobs.job_refresh_standings_tier2, CronTrigger(day_of_week="mon,thu", hour=5), id="standings_tier2", **common)
     scheduler.add_job(jobs.job_run_standings_mismatch_scan, CronTrigger(hour=4, minute=30), id="mismatch_scan", **common)

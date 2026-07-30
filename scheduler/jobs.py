@@ -16,6 +16,7 @@ from ingestion.odds_ingestion import (
     ingest_the_odds_api,
 )
 from ingestion.player_stats_ingestion import ingest_player_stats_for_recent_finished_matches
+from ingestion.research_ingestion import ingest_research_for_upcoming
 from ingestion.results_ingestion import ingest_recent_results
 from ingestion.squads_ingestion import ingest_squads_for_upcoming_teams
 from ingestion.standings_ingestion import ingest_standings_for_tier
@@ -60,6 +61,14 @@ def job_ingest_odds():
         f"odds: the_odds_api={ingest_the_odds_api()}, bzzoiro={ingest_bzzoiro_odds()}, "
         f"oddsapi_io={ingest_oddsapi_io_odds()}, odds_api_io={ingest_odds_api_io_odds()}"
     )
+
+
+def job_ingest_match_research():
+    """Retrieved team news / injuries / lineups for upcoming fixtures, feeding
+    the AI analyst on /star-predictions. Bounded per run so it can never drain
+    the search and news quotas in one pass, and skips fixtures already covered
+    inside the TTL."""
+    logger.info(f"research: {ingest_research_for_upcoming()}")
 
 
 def job_refresh_standings_tier1():

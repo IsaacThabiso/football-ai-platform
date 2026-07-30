@@ -258,6 +258,32 @@ CREATE TABLE IF NOT EXISTS standings_mismatches (
 );
 
 -- ============================================================
+-- AI research context
+-- ============================================================
+
+-- Retrieved context for one upcoming fixture: injury/lineup news, recent-form
+-- write-ups, player-rating commentary. Feeds the LLM analyst on
+-- /star-predictions and the AI scouting section on /goalscorers.
+--
+-- source_provider and source_url are NOT optional. Everything here comes from
+-- a web search or news API rather than a stats feed, so it must stay
+-- distinguishable from verified data - per CLAUDE.md, search-sourced player
+-- data may never be silently folded into a probability. `kind` separates the
+-- query intents ('team_news', 'player_ratings', ...) so one can be refreshed
+-- without discarding the others.
+CREATE TABLE IF NOT EXISTS match_research (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    match_id INTEGER NOT NULL REFERENCES matches(id),
+    kind TEXT NOT NULL,
+    title TEXT,
+    content TEXT NOT NULL,
+    source_provider TEXT NOT NULL,
+    source_url TEXT,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(match_id, kind, source_url)
+);
+
+-- ============================================================
 -- Orchestration / quota tracking
 -- ============================================================
 
@@ -325,6 +351,7 @@ CREATE INDEX IF NOT EXISTS idx_odds_match_market ON odds(match_id, market);
 -- tens of thousands of rows per page load.
 CREATE INDEX IF NOT EXISTS idx_odds_latest_price
     ON odds(match_id, bookmaker, market, selection, fetched_at DESC);
+CREATE INDEX IF NOT EXISTS idx_match_research_match ON match_research(match_id, kind);
 CREATE INDEX IF NOT EXISTS idx_corners_match ON corners(match_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_match ON predictions(match_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_market ON predictions(market);
