@@ -301,6 +301,30 @@ CREATE TABLE IF NOT EXISTS api_usage_log (
     key_index INTEGER NOT NULL DEFAULT 0
 );
 
+-- Season-level scoring aggregates (goals + appearances per competition), as
+-- published by football-data.org's /scorers endpoint. Separate from
+-- player_match_stats because it is COARSER: no per-match minutes, so a rate
+-- derived from it assumes a full 90 per appearance and therefore understates
+-- the true per-90 rate for substitutes. Kept apart so that approximation is
+-- never silently mistaken for real per-match data.
+--
+-- Exists because player_match_stats is only obtainable from API-Football,
+-- which is capped at 100 calls/day per key, while this source has no daily cap.
+CREATE TABLE IF NOT EXISTS player_season_stats (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_id INTEGER NOT NULL REFERENCES players(id),
+    team_id INTEGER REFERENCES teams(id),
+    league_id INTEGER REFERENCES leagues(id),
+    season TEXT NOT NULL,
+    goals INTEGER,
+    assists INTEGER,
+    penalties INTEGER,
+    played_matches INTEGER,
+    source_provider TEXT NOT NULL,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(player_id, league_id, season, source_provider)
+);
+
 CREATE TABLE IF NOT EXISTS model_registry (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     market TEXT NOT NULL,

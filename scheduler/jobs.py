@@ -19,6 +19,7 @@ from ingestion.player_stats_ingestion import ingest_player_stats_for_recent_fini
 from ingestion.research_ingestion import ingest_research_for_upcoming
 from ingestion.results_ingestion import ingest_recent_results
 from ingestion.squads_ingestion import ingest_squads_for_upcoming_teams
+from ingestion.top_scorers_ingestion import ingest_top_scorers_for_mapped_competitions
 from ingestion.standings_ingestion import (
     ingest_standings_for_mapped_leagues,
     ingest_standings_for_tier,
@@ -101,6 +102,11 @@ def job_run_standings_mismatch_scan():
 
 def job_ingest_squads_and_player_stats():
     logger.info(f"squads: {ingest_squads_for_upcoming_teams()}")
+    # Season scorer tables first: football-data.org has no daily cap, so this
+    # supplies a usable scoring rate even when API-Football's 100/day per key
+    # is spent. Without it the goalscorer model had no rate at all and
+    # /goalscorers stayed empty.
+    logger.info(f"top_scorers: {ingest_top_scorers_for_mapped_competitions()}")
     logger.info(f"player_stats: {ingest_player_stats_for_recent_finished_matches()}")
 
 
