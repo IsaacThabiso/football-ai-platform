@@ -100,6 +100,15 @@ def job_run_standings_mismatch_scan():
         conn.close()
 
 
+def job_run_agents():
+    """Specialist agents (currently lineup/availability) over near-term
+    fixtures. Separate from job_ingest_match_research because it targets
+    fixtures whose squads we hold - where the findings can actually change a
+    prediction - rather than the widest possible fixture list."""
+    from agents.coordinator import run_agents_for_upcoming
+    logger.info(f"agents: {run_agents_for_upcoming()}")
+
+
 def job_ingest_squads_and_player_stats():
     logger.info(f"squads: {ingest_squads_for_upcoming_teams()}")
     # Season scorer tables first: football-data.org has no daily cap, so this

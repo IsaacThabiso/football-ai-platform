@@ -60,6 +60,10 @@ def build_scheduler() -> BackgroundScheduler:
     # had already spent. Each pass is bounded, so the extra runs just work
     # through the backlog whenever budget is available.
     scheduler.add_job(jobs.job_ingest_squads_and_player_stats, IntervalTrigger(hours=3), id="squads_player_stats", **common)
+    # Lineup/availability news goes stale fast and only matters near kickoff,
+    # so this runs more often than the general research sweep but is capped
+    # per pass so it can't drain search quota.
+    scheduler.add_job(jobs.job_run_agents, IntervalTrigger(hours=4), id="run_agents", **common)
     scheduler.add_job(jobs.job_generate_predictions, IntervalTrigger(minutes=30), id="generate_predictions", **common)
     scheduler.add_job(jobs.job_retrain_models, CronTrigger(day_of_week="sun", hour=3), id="retrain_models", **common)
     scheduler.add_job(jobs.job_test_provider_health, CronTrigger(hour=1), id="provider_health", **common)
