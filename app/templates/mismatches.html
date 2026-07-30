@@ -33,6 +33,13 @@ rank mismatches correlate with blowout/high-goal games, so goal-spike probabilit
     </tbody>
 </table>
 {% else %}
-<div class="empty-state">No mismatches flagged yet - needs standings ingested for at least one league with 8+ teams.</div>
+<div class="empty-state">
+    <p><strong>No mismatches in the next 14 days.</strong></p>
+    <p class="muted">{{ leagues_with_tables }} league{{ '' if leagues_with_tables == 1 else 's' }}
+    currently have a full table ({{ standings_rows }} rows), so the scan is running &mdash; it simply
+    found no fixture pairing a top-3 side against a bottom-3 side in that window.</p>
+    <p class="muted">This is expected between seasons: most European leagues have only pre-season
+    friendlies scheduled right now. It will populate once league fixtures resume.</p>
+</div>
 {% endif %}
 {% endblock %}

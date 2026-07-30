@@ -50,7 +50,19 @@ def mismatches():
                 "away_side_label": f"{r['bottom_team_name']} (#{r['bottom_team_rank']})" if home_is_top else f"{r['top_team_name']} (#{r['top_team_rank']})",
                 "predictions": {p["market"]: p["predicted_probability"] for p in preds},
             })
+
+        # Fetched so an empty page can say WHY it's empty. The old message
+        # claimed no league had a table with 8+ teams, which stopped being true
+        # once standings coverage was expanded - an empty result is now usually
+        # just the off-season, and saying so is more useful than implying a
+        # broken pipeline.
+        coverage = conn.execute(
+            "SELECT COUNT(*) AS rows, COUNT(DISTINCT league_id) AS leagues FROM standings"
+        ).fetchone()
     finally:
         conn.close()
 
-    return render_template("mismatches.html", results=results, goal_spike_markets=GOAL_SPIKE_MARKETS)
+    return render_template(
+        "mismatches.html", results=results, goal_spike_markets=GOAL_SPIKE_MARKETS,
+        standings_rows=coverage["rows"], leagues_with_tables=coverage["leagues"],
+    )

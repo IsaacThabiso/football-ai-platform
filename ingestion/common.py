@@ -162,7 +162,15 @@ def _best_league_match(conn: sqlite3.Connection, norm_name: str, norm_country: s
         if _qualifiers(candidate) != qualifiers:
             continue
 
-        countries_known = bool(norm_country and candidate_country)
+        # "unknown" is this module's own placeholder for a league discovered
+        # without a country (see the insert below), not a real country - so it
+        # must not veto a match the way a genuine mismatch does. Otherwise the
+        # placeholder row we created ourselves blocks the properly-attributed
+        # version arriving later from another provider.
+        countries_known = bool(
+            norm_country and candidate_country
+            and norm_country != "unknown" and candidate_country != "unknown"
+        )
         countries_conflict = countries_known and norm_country != candidate_country
 
         if candidate_alias == alias and (is_continental or candidate_alias != candidate):

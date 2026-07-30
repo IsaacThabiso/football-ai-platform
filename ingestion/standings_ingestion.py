@@ -10,7 +10,7 @@ from datetime import date
 
 from core.db import get_connection
 from core.orchestrator import call, call_specific
-from ingestion.common import resolve_team
+from ingestion.common import resolve_league, resolve_team
 
 logger = logging.getLogger(__name__)
 
@@ -145,6 +145,99 @@ def _upsert_standing(conn, league_id, season, team_id, row, provider_name, snaps
          row["goals_for"], row["goals_against"], row["goal_difference"], row["points"], row["form"],
          snapshot_date, provider_name),
     )
+
+
+def sync_football_data_org_competitions() -> dict:
+    """Map Football-Data.org's free-tier competitions onto our league rows.
+
+    Standings were stuck at 38 rows across 2 leagues because
+    ingest_standings_for_league() can only work through an existing
+    league_provider_map entry, and almost none existed. API-Football could
+    fill the gap in principle but is capped at 100 calls/day per key and is
+    already the busiest provider; Football-Data.org allows 10/minute with no
+    daily cap, so its 13 competitions - the big five, Brazil Serie A,
+    Champions League, Libertadores - are effectively free to keep current.
+
+    Only maps competitions to leagues we already know about. It never invents
+    a league, so this cannot pollute the table if a name fails to resolve.
+    """
+    conn = get_connection()
+    result = {"mapped": 0, "already_mapped": 0, "unresolved": []}
+    try:
+        r = call_specific("football_data_org", "competitions")
+        competitions = r.data if r.ok else None
+        if not competitions:
+            from core.orchestrator import _clients  # adapter exposes this outside the capability set
+            client = _clients.get("football_data_org")
+            competitions = client.list_competitions() if client else []
+        if isinstance(competitions, dict):
+            competitions = competitions.get("competitions", [])
+
+        for comp in competitions or []:
+            comp_id, name = comp.get("id"), comp.get("name")
+            country = (comp.get("area") or {}).get("name")
+            if not comp_id or not name:
+                continue
+            existing = conn.execute(
+                "SELECT league_id FROM league_provider_map "
+                "WHERE provider_name='football_data_org' AND provider_league_id=?",
+                (str(comp_id),),
+            ).fetchone()
+            if existing:
+                result["already_mapped"] += 1
+                continue
+
+            # Resolve against leagues we already hold. resolve_league inserts a
+            # new row when nothing matches, so compare the count before/after
+            # and roll the mapping back rather than create a phantom league.
+            before = conn.execute("SELECT COUNT(*) c FROM leagues").fetchone()["c"]
+            league_id = resolve_league(conn, country, name, "football_data_org", str(comp_id))
+            after = conn.execute("SELECT COUNT(*) c FROM leagues").fetchone()["c"]
+            if after > before:
+                # Children first - resolve_league() also seeds
+                # league_refresh_state, and both reference leagues(id).
+                conn.execute("DELETE FROM league_provider_map WHERE league_id=?", (league_id,))
+                conn.execute("DELETE FROM league_refresh_state WHERE league_id=?", (league_id,))
+                conn.execute("DELETE FROM leagues WHERE id=?", (league_id,))
+                result["unresolved"].append(f"{country}: {name}")
+            else:
+                result["mapped"] += 1
+        conn.commit()
+    finally:
+        conn.close()
+    return result
+
+
+def ingest_standings_for_mapped_leagues(season: str | None = None, limit: int = 40) -> dict:
+    """Refresh standings for every league that has a usable provider mapping,
+    rather than only tiers 1-2. Ordered so leagues with upcoming fixtures come
+    first - those are the ones the mismatch scanner and the AI analyst
+    actually read."""
+    season = season or _current_season_label()
+    conn = get_connection()
+    results: dict[str, int] = {}
+    try:
+        leagues = conn.execute(
+            "SELECT DISTINCT l.id, l.display_name, "
+            "  (SELECT COUNT(*) FROM matches m WHERE m.league_id=l.id AND m.status='SCHEDULED') AS upcoming "
+            "FROM leagues l JOIN league_provider_map lpm ON lpm.league_id=l.id "
+            "WHERE l.is_active=1 AND lpm.provider_name IN ('football_data_org','api_football') "
+            "ORDER BY upcoming DESC, l.tier ASC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        for league in leagues:
+            try:
+                results[league["display_name"]] = ingest_standings_for_league(conn, league["id"], season)
+            except Exception as e:
+                logger.warning(f"standings failed for {league['display_name']}: {e}")
+    finally:
+        conn.close()
+    return results
+
+
+def _current_season_label() -> str:
+    today = date.today()
+    return str(today.year if today.month >= 7 else today.year - 1)
 
 
 def ingest_standings_for_tier(tier: int = 1, season: str | None = None) -> dict:

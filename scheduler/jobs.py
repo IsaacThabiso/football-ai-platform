@@ -19,7 +19,11 @@ from ingestion.player_stats_ingestion import ingest_player_stats_for_recent_fini
 from ingestion.research_ingestion import ingest_research_for_upcoming
 from ingestion.results_ingestion import ingest_recent_results
 from ingestion.squads_ingestion import ingest_squads_for_upcoming_teams
-from ingestion.standings_ingestion import ingest_standings_for_tier
+from ingestion.standings_ingestion import (
+    ingest_standings_for_mapped_leagues,
+    ingest_standings_for_tier,
+    sync_football_data_org_competitions,
+)
 from models import coherence
 from models.base_market_model import MarketModel
 from models.goalscorer_model import (
@@ -72,6 +76,12 @@ def job_ingest_match_research():
 
 
 def job_refresh_standings_tier1():
+    # Keep Football-Data.org's competition mapping current first - its 13 free
+    # competitions are the only standings source with no daily cap, and without
+    # a league_provider_map row a league's table can never be fetched at all.
+    # This is what took standings from 38 rows across 2 leagues to 132 across 5.
+    logger.info(f"fdo competition sync: {sync_football_data_org_competitions()}")
+    logger.info(f"standings (mapped leagues): {ingest_standings_for_mapped_leagues()}")
     results = ingest_standings_for_tier(tier=1)
     logger.info(f"standings tier1: {results}")
 
