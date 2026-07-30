@@ -16,6 +16,13 @@ from features.team_features import FEATURE_COLUMNS, build_match_features
 from models.base_market_model import MarketModel
 from models.market_registry import registry
 
+# Max allowed |mean(predicted) - observed rate| on the held-out slice before a
+# model is refused deployment outright. A well-calibrated market lands far
+# inside this; the class_weight="balanced" models this replaced were off by up
+# to 42pp, so this is deliberately generous - it exists to catch catastrophe,
+# not to micro-tune.
+MAX_CALIBRATION_ERROR = 0.10
+
 
 def _finished_matches(conn: sqlite3.Connection, requires_corners: bool) -> list:
     if requires_corners:
@@ -61,28 +68,46 @@ def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dic
     metrics = model.train(features_list, labels, test_holdout_fraction=registry.test_holdout_fraction)
 
     should_deploy = True
+    block_reason = None
+
+    # Absolute calibration gate, checked before any comparison to the incumbent.
+    # A model whose mean prediction is wildly off the rate actually observed in
+    # the same held-out window must never reach the site, even if it would beat
+    # whatever is currently deployed - this is the exact failure that shipped
+    # over_55 at 48.5% against a true 6.2%. Showing the honest baseline instead
+    # is strictly better than showing a confident wrong number.
+    calib_err = metrics.get("calibration_error")
+    if calib_err is not None and calib_err > MAX_CALIBRATION_ERROR:
+        should_deploy = False
+        block_reason = f"calibration_error {calib_err:.3f} exceeds {MAX_CALIBRATION_ERROR}"
+
     existing = conn.execute(
         "SELECT brier_score FROM model_registry WHERE market=? AND is_active=1 ORDER BY trained_at DESC LIMIT 1",
         (market_name,),
     ).fetchone()
-    if existing and existing["brier_score"] is not None and metrics.get("brier_score") is not None:
+    if should_deploy and existing and existing["brier_score"] is not None and metrics.get("brier_score") is not None:
         # Regression guard: only replace the currently active model if the new
         # one isn't meaningfully worse (small tolerance for noise).
-        should_deploy = metrics["brier_score"] <= existing["brier_score"] + 0.02
+        if metrics["brier_score"] > existing["brier_score"] + 0.02:
+            should_deploy = False
+            block_reason = f"brier {metrics['brier_score']:.4f} worse than active {existing['brier_score']:.4f}"
 
     if should_deploy:
         model_path = model.save()
         conn.execute("UPDATE model_registry SET is_active=0 WHERE market=?", (market_name,))
         conn.execute(
             "INSERT INTO model_registry (market, model_path, n_train, n_test, accuracy, brier_score, log_loss, "
-            "roc_auc, is_active, notes) VALUES (?,?,?,?,?,?,?,?,1,?)",
+            "roc_auc, calibration_error, is_active, notes) VALUES (?,?,?,?,?,?,?,?,?,1,?)",
             (market_name, str(model_path), metrics.get("n_train"), metrics.get("n_test"), metrics.get("accuracy"),
-             metrics.get("brier_score"), metrics.get("log_loss"), metrics.get("roc_auc"),
-             "trained via models/trainer.py"),
+             metrics.get("brier_score"), metrics.get("log_loss"), metrics.get("roc_auc"), calib_err,
+             f"trained via models/trainer.py; calibration={metrics.get('calibration_method')}"),
         )
         conn.commit()
 
-    return {"market": market_name, "trained": True, "deployed": should_deploy, **metrics}
+    result = {"market": market_name, "trained": True, "deployed": should_deploy, **metrics}
+    if block_reason:
+        result["blocked_reason"] = block_reason
+    return result
 
 
 def train_all_markets() -> list[dict]:

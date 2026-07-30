@@ -19,6 +19,7 @@ from ingestion.player_stats_ingestion import ingest_player_stats_for_recent_fini
 from ingestion.results_ingestion import ingest_recent_results
 from ingestion.squads_ingestion import ingest_squads_for_upcoming_teams
 from ingestion.standings_ingestion import ingest_standings_for_tier
+from models import coherence
 from models.base_market_model import MarketModel
 from models.goalscorer_model import (
     poisson_prob_at_least,
@@ -112,7 +113,11 @@ def _load_model(market_name: str) -> MarketModel | None:
     return _model_cache[market_name]
 
 
-def _predict_one_market(conn, match_id: int, market, features: dict, match_row) -> None:
+def _compute_one_market(conn, market, features: dict, match_row) -> tuple[float, str] | None:
+    """Probability + model_version for one market, or None if this market has
+    nothing trustworthy to say. Deliberately does NOT write - the caller
+    collects every market for the match first so models/coherence.py can
+    reconcile them against each other before anything is persisted."""
     model = _load_model(market.name)
     if model is not None:
         prob = model.predict_proba(features)
@@ -131,16 +136,20 @@ def _predict_one_market(conn, match_id: int, market, features: dict, match_row) 
         elif market.name == "both_10plus":
             prob = p_home_10 * p_away_10
         else:
-            return
+            return None
         model_version = POISSON_MODEL_VERSION
     else:
-        return  # no trained model and no baseline defined - skip rather than guess
+        return None  # no trained model and no baseline defined - skip rather than guess
 
+    return prob, model_version
+
+
+def _write_prediction(conn, match_id: int, market_name: str, prob: float, model_version: str) -> None:
     conn.execute(
         "INSERT INTO predictions (match_id, market, model_name, model_version, predicted_probability) "
         "VALUES (?,?,?,?,?) ON CONFLICT(match_id, market, model_version) DO UPDATE SET "
         "predicted_probability=excluded.predicted_probability, created_at=datetime('now')",
-        (match_id, market.name, market.name, model_version, prob),
+        (match_id, market_name, market_name, model_version, prob),
     )
 
 
@@ -164,11 +173,23 @@ def job_generate_predictions():
                 logger.warning(f"feature build failed for match {match_id}: {e}")
                 continue
 
+            # Compute every market first, reconcile them against each other,
+            # then write. Writing per-market as they were computed is what let
+            # 1X2 sum to 1.49 and let P(over 5.5) exceed P(over 2.5) on 54% of
+            # matches - each classifier is independent, so nothing but this
+            # step stops them contradicting one another.
+            computed: dict[str, tuple[float, str]] = {}
             for market in market_registry.all():
                 try:
-                    _predict_one_market(conn, match_id, market, features, match_row)
+                    result = _compute_one_market(conn, market, features, match_row)
+                    if result is not None:
+                        computed[market.name] = result
                 except Exception as e:
                     logger.warning(f"prediction failed for match {match_id} market {market.name}: {e}")
+
+            coherent = coherence.apply({name: prob for name, (prob, _) in computed.items()})
+            for name, (_, model_version) in computed.items():
+                _write_prediction(conn, match_id, name, coherent[name], model_version)
 
             try:
                 goalscorers = predict_match_goalscorers(conn, match_id)

@@ -58,8 +58,13 @@ def test_market_model_train_predict_roundtrip(tmp_path):
 
     model = MarketModel("unit_test_market", columns)
     metrics = model.train(features, labels)
-    assert metrics["n_train"] + metrics["n_test"] == 150
+    # Three-way chronological split now: train fits the model, calibration
+    # fits the probability calibrator, test stays untouched for evaluation.
+    assert metrics["n_train"] + metrics["n_calibration"] + metrics["n_test"] == 150
     assert 0.0 <= metrics["brier_score"] <= 1.0
+    # Calibration is the whole point of the split - on a learnable signal the
+    # mean prediction should land near the observed rate.
+    assert metrics["calibration_error"] < 0.15
 
     path = model.save(tmp_path / "unit_test_market.joblib")
     loaded = MarketModel.load("unit_test_market", path)

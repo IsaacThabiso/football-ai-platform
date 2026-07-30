@@ -286,6 +286,11 @@ CREATE TABLE IF NOT EXISTS model_registry (
     brier_score REAL,
     log_loss REAL,
     roc_auc REAL,
+    -- |mean(predicted) - observed rate| on the held-out slice. Recorded
+    -- separately from brier_score because Brier conflates calibration with
+    -- discrimination, and accuracy can't see calibration at all: on a
+    -- 2.3%-base-rate market an always-"no" model scores 97.7% accuracy.
+    calibration_error REAL,
     is_active INTEGER NOT NULL DEFAULT 0,
     notes TEXT
 );
@@ -340,6 +345,10 @@ def _migrate_additive_columns(conn: sqlite3.Connection) -> None:
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(api_usage_log)")}
     if "key_index" not in existing:
         conn.execute("ALTER TABLE api_usage_log ADD COLUMN key_index INTEGER NOT NULL DEFAULT 0")
+
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(model_registry)")}
+    if "calibration_error" not in existing:
+        conn.execute("ALTER TABLE model_registry ADD COLUMN calibration_error REAL")
 
 
 def init_db(db_path: Path = DB_PATH) -> None:
