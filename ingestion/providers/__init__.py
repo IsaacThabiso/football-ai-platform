@@ -18,7 +18,12 @@ from ingestion.providers.llm.openai_compatible import (
     OpenRouterAdapter,
     PerplexityAdapter,
 )
-from ingestion.providers.news.news_providers import CurrentsApiAdapter, GNewsAdapter, NewsApiAdapter
+from ingestion.providers.news.news_providers import (
+    CurrentsApiAdapter,
+    GNewsAdapter,
+    NewsApiAdapter,
+    NewsDataIoAdapter,
+)
 from ingestion.providers.odds_api_io import OddsApiIoV3Adapter
 from ingestion.providers.oddsapi_io import OddsApiIoAdapter
 from ingestion.providers.openligadb import OpenLigaDBAdapter
@@ -46,7 +51,7 @@ _ADAPTER_CLASSES = [
     SportsDataIOAdapter, SportscoreIoAdapter,
     MistralAdapter, OpenRouterAdapter, GroqAdapter, NvidiaAdapter, GeminiAdapter, PerplexityAdapter,
     ExaAdapter, TavilyAdapter, FirecrawlAdapter, SerpApiAdapter, SerpstackAdapter, SportSRCAdapter,
-    GNewsAdapter, NewsApiAdapter, CurrentsApiAdapter,
+    GNewsAdapter, NewsApiAdapter, CurrentsApiAdapter, NewsDataIoAdapter,
 ]
 
 for _cls in _ADAPTER_CLASSES:

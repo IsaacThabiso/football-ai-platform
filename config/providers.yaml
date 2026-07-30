@@ -427,42 +427,8 @@ providers:
     capabilities: [news]
     limits: []
     priority: 3
-    status: untested
+    status: active
     test_endpoint: "/latest?category=sports"
-    notes: "New provider, not yet exercised - verdict comes from test_api_keys.py."
+    notes: "Live-verified 2026-07-30: /latest returns {status, results[]}, 10 articles for both the category and query paths. Free tier rejects `category` combined with `q` (400), so the adapter sends `q` alone when searching."
 
   # --- Low-priority / unconfirmed relevance, kept for compatibility ---
-  bigballs:
-    display_name: "BigBalls"
-    env_key: BIGBALLS_API_KEY
-    capabilities: []
-    limits: []
-    priority: 90
-    status: untested
-    notes: "Purpose unconfirmed - verdict comes from test_api_keys.py."
-
-  eden:
-    display_name: "Eden"
-    env_key: EDEN_API_KEY
-    capabilities: []
-    limits: []
-    priority: 90
-    status: untested
-
-  finland_veikkaus:
-    display_name: "Finland Veikkaus"
-    env_key: FINLAND_VEIKKAUS_API_KEY
-    capabilities: []
-    limits: []
-    priority: 90
-    status: untested
-    notes: "Likely Finnish betting-pool data (Veikkaus) - not general football stats."
-
-  pandascore:
-    display_name: "PandaScore"
-    env_key: PANDASCORE_API_KEY
-    capabilities: []
-    limits: []
-    priority: 95
-    status: untested
-    notes: "PandaScore is normally an esports data provider - likely not useful for football. Confirm via test_api_keys.py rather than assume."

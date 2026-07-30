@@ -34,3 +34,21 @@ class CurrentsApiAdapter(BaseProviderAdapter):
         else:
             data = self._request("GET", "/latest-news", params={"category": "sports"})
         return (data or {}).get("news", [])
+
+
+class NewsDataIoAdapter(BaseProviderAdapter):
+    provider_name = "newsdata_io"
+
+    def fetch_news(self, query: str | None = None, **_):
+        """newsdata.io returns {"status": "success", "results": [...]}.
+
+        The free tier rejects `category` combined with `q` (400 "parameter
+        category can not be used with q"), so the query path sends `q` alone -
+        confirmed against a live response rather than assumed.
+        """
+        if query:
+            params = {"q": query, "language": "en"}
+        else:
+            params = {"category": "sports", "language": "en"}
+        data = self._request("GET", "/latest", params=params)
+        return (data or {}).get("results", [])
