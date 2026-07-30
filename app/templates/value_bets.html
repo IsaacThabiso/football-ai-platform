@@ -2,13 +2,16 @@
 {% block title %}Value Bets - Football AI{% endblock %}
 {% block content %}
 <h1>Value Bets</h1>
-<p class="muted">Model probability vs bookmaker-implied probability, |edge| &ge; 10pp. Requires both teams to have
-&ge;3 finished matches of history to skip league-average-fallback noise.
-{{ skipped_no_odds_market }} novelty/no-bookmaker-equivalent markets excluded entirely (no market exists to compare against).</p>
+<p class="muted">Model probability vs the bookmaker's <strong>de-vigged</strong> probability, |edge| &ge; 10pp.
+The bookmaker figure is the median across every book quoting that line, with the house margin removed by
+normalizing the full market back to 100% &mdash; comparing against a raw price would bias every edge negative
+by roughly the margin. Requires both teams to have &ge;3 finished matches of history.</p>
+<p class="muted">{{ skipped_no_odds_market }} predictions had no bookmaker equivalent at all (novelty markets);
+{{ skipped_no_price }} had a mappable market but no fully-priced line for this fixture.</p>
 
 {% if edges %}
 <table>
-    <thead><tr><th>Date</th><th>Match</th><th>Market</th><th>Model</th><th>Implied (odds)</th><th>Edge</th></tr></thead>
+    <thead><tr><th>Date</th><th>Match</th><th>Market</th><th>Model</th><th>Bookmaker (de-vigged)</th><th>Books</th><th>Edge</th></tr></thead>
     <tbody>
         {% for e in edges %}
         <tr>
@@ -17,12 +20,13 @@
             <td>{{ e.market }}</td>
             <td>{{ '%.0f'|format(e.model_prob * 100) }}%</td>
             <td>{{ '%.0f'|format(e.implied_prob * 100) }}%</td>
+            <td class="muted">{{ e.n_books }}</td>
             <td><span class="badge {{ 'good' if e.edge > 0 else 'bad' }}">{{ '%+.0f'|format(e.edge * 100) }}pp</span></td>
         </tr>
         {% endfor %}
     </tbody>
 </table>
 {% else %}
-<div class="empty-state">No value bets found yet - needs both predictions and bookmaker odds for the same upcoming matches.</div>
+<div class="empty-state">No value bets found yet - needs both predictions and a fully-priced bookmaker market for the same upcoming matches.</div>
 {% endif %}
 {% endblock %}

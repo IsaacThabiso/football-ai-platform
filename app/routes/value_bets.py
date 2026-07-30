@@ -1,20 +1,69 @@
 """Model-vs-bookmaker edge detection. Honestly shows 'no market to compare'
 for markets with no bookmaker equivalent (team_Nplus, both_10plus) rather than
-hiding them or pretending they're comparable."""
+hiding them or pretending they're comparable.
+
+Two things this deliberately does NOT do, both of which produced fake edges
+when it did:
+
+  * It does not take whichever bookmaker's price happened to be written last.
+    A single line carries ~15 books, and picking arbitrarily surfaced a
+    Polymarket quote of 1.111 on Over 5.5 goals (implying 90%) while William
+    Hill had 10.00 on the same line - a fabricated 85pp "edge" that was purely
+    an artifact of which row won the sort. The median across books is used
+    instead: robust to one stale or illiquid quote, and it represents what the
+    market as a whole actually thinks.
+
+  * It does not compare against raw implied probability. Bookmaker prices
+    embed the house margin, so a full market's implied probabilities sum to
+    well over 1 - which biases every edge negative by roughly that margin
+    (12 of the first 14 edges were negative before this was fixed).
+    Normalizing the mutually-exclusive set back to 1 recovers the bookmaker's
+    genuine probability estimate, which is the fair thing to disagree with.
+"""
+
+from statistics import median
 
 from flask import Blueprint, render_template
 
 from core.db import get_connection
 from models.market_registry import registry as market_registry
+from models.odds_market_map import registry as odds_map
 
 bp = Blueprint("value_bets", __name__)
 
 EDGE_THRESHOLD = 0.10
 MIN_HISTORY_MATCHES = 3
+# A complete market should de-vig to an overround a little above 1. Anything
+# outside this band means we're missing legs or looking at junk data, and a
+# "true" probability derived from it would be meaningless.
+MIN_OVERROUND = 1.0
+MAX_OVERROUND = 1.60
 
 
 def _implied_prob_from_odds(decimal_odds: float) -> float:
     return 1.0 / decimal_odds if decimal_odds and decimal_odds > 0 else 0.0
+
+
+def _devigged_probability(prices: dict[str, list[float]], candidate) -> float | None:
+    """Bookmaker's true probability for `candidate.selection`, with the house
+    margin removed. Returns None when the exclusive set isn't fully priced -
+    a partial set can't be normalized without inventing the missing legs.
+    """
+    implied: dict[str, float] = {}
+    for selection in candidate.full_set:
+        book_prices = prices.get(selection)
+        if not book_prices:
+            return None
+        consensus = median(book_prices)
+        p = _implied_prob_from_odds(consensus)
+        if p <= 0:
+            return None
+        implied[selection] = p
+
+    overround = sum(implied.values())
+    if not (MIN_OVERROUND <= overround <= MAX_OVERROUND):
+        return None
+    return implied[candidate.selection] / overround
 
 
 @bp.route("/value-bets")
@@ -56,25 +105,44 @@ def value_bets():
         # matches, instead of one indexed-but-still-a-separate-round-trip query
         # per prediction row (odds is an append-only time series, 288k+ rows
         # and growing, so this must stay scoped rather than scan the whole table).
+        # Latest price per BOOKMAKER (not per market) so the median across
+        # books can be taken below. Keyed on (match_id, market) -> selection ->
+        # [price per book]; `selection` is part of the key because the previous
+        # version dropped it and would return an arbitrary goal line rather
+        # than the 2.5 line specifically.
         match_ids = list({row["match_id"] for row in latest_preds})
-        odds_lookup: dict[tuple[int, str], float] = {}
+        odds_lookup: dict[tuple[int, str], dict[str, list[float]]] = {}
         if match_ids:
             placeholders = ",".join("?" * len(match_ids))
             for row in conn.execute(
-                f"SELECT match_id, market, odds_value FROM ("
-                f"  SELECT match_id, market, odds_value,"
-                f"         ROW_NUMBER() OVER (PARTITION BY match_id, market ORDER BY fetched_at DESC) AS rn"
+                f"SELECT match_id, market, selection, odds_value FROM ("
+                f"  SELECT match_id, market, selection, odds_value,"
+                f"         ROW_NUMBER() OVER (PARTITION BY match_id, bookmaker, market, selection"
+                f"                            ORDER BY fetched_at DESC) AS rn"
                 f"  FROM odds WHERE match_id IN ({placeholders})"
                 f") WHERE rn = 1",
                 match_ids,
             ):
-                odds_lookup[(row["match_id"], row["market"])] = row["odds_value"]
+                if not row["odds_value"] or row["odds_value"] <= 0:
+                    continue
+                key = (row["match_id"], (row["market"] or "").lower())
+                selection = (row["selection"] or "").lower()
+                odds_lookup.setdefault(key, {}).setdefault(selection, []).append(row["odds_value"])
 
         edges = []
         skipped_no_odds_market = 0
+        skipped_no_price = 0
         for row in latest_preds:
             market = market_registry.get(row["market"])
             if market.exclude_from_value_bets or market.ui_treatment == "novelty_longshot":
+                skipped_no_odds_market += 1
+                continue
+
+            candidates = odds_map.candidates_for(row["market"])
+            if not candidates:
+                # No bookmaker publishes this market at all (team_Nplus etc) -
+                # honestly a different thing from "we have odds but not for
+                # this fixture", so it's counted separately.
                 skipped_no_odds_market += 1
                 continue
 
@@ -85,16 +153,26 @@ def value_bets():
             if thin_history:
                 continue
 
-            odds_value = odds_lookup.get((row["match_id"], row["market"]))
-            if odds_value is None:
+            implied = None
+            n_books = 0
+            for candidate in candidates:
+                prices = odds_lookup.get((row["match_id"], candidate.market))
+                if not prices:
+                    continue
+                implied = _devigged_probability(prices, candidate)
+                if implied is not None:
+                    n_books = len(prices.get(candidate.selection, []))
+                    break
+            if implied is None:
+                skipped_no_price += 1
                 continue
-            implied = _implied_prob_from_odds(odds_value)
+
             edge = row["predicted_probability"] - implied
             if abs(edge) >= EDGE_THRESHOLD:
                 edges.append({
                     "match_date": row["match_date"], "home_name": row["home_name"], "away_name": row["away_name"],
                     "market": market.display_name, "model_prob": row["predicted_probability"],
-                    "implied_prob": implied, "edge": edge,
+                    "implied_prob": implied, "edge": edge, "n_books": n_books,
                 })
 
         edges.sort(key=lambda e: abs(e["edge"]), reverse=True)
@@ -102,4 +180,8 @@ def value_bets():
     finally:
         conn.close()
 
-    return render_template("value_bets.html", edges=edges, skipped_no_odds_market=skipped_no_odds_market)
+    return render_template(
+        "value_bets.html", edges=edges,
+        skipped_no_odds_market=skipped_no_odds_market,
+        skipped_no_price=skipped_no_price,
+    )

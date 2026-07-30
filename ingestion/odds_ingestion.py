@@ -39,6 +39,49 @@ def _store_odds(conn, match_id: int, bookmaker: str, market: str, selection: str
     )
 
 
+def _format_line(value: float) -> str:
+    """2.5 -> '2.5', 3.0 -> '3', -1.25 -> '-1.25'. Keeps the label identical to
+    how OddsPapi already spells the same line, so both providers land on one
+    vocabulary in the odds table."""
+    text = f"{value:.2f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+def _store_outcome_row(conn, match_id: int, bookmaker: str, market_name: str, outcome_row: dict) -> int:
+    """One Odds-API.io outcome row -> zero or more stored odds rows.
+
+    Line-based markets arrive as {"hdp": 2.5, "over": 1.9, "under": 1.95} - the
+    handicap is the LINE, not a price. Storing it verbatim (as this did) both
+    invented a bogus "hdp" selection whose odds_value was really a goal line,
+    and left the over/under prices with no indication of WHICH line they
+    belonged to, since each line is a separate row. Folding the line into the
+    selection ("Over 2.5") makes the row self-describing and matches the
+    spelling OddsPapi already uses.
+    """
+    line = outcome_row.get("hdp")
+    suffix = ""
+    if line is not None:
+        try:
+            suffix = " " + _format_line(float(line))
+        except (TypeError, ValueError):
+            return 0  # unparseable line - the prices can't be attributed, so skip
+
+    stored = 0
+    for selection, price in outcome_row.items():
+        if selection == "hdp":
+            continue  # the line itself, already folded into `suffix`
+        try:
+            price_val = float(price)
+        except (TypeError, ValueError):
+            continue
+        _store_odds(
+            conn, match_id, bookmaker, market_name,
+            f"{selection.capitalize()}{suffix}", price_val, "odds_api_io",
+        )
+        stored += 1
+    return stored
+
+
 def ingest_the_odds_api(league_names: list[str] | None = None) -> int:
     league_names = league_names or ["Premier League", "La Liga", "Serie A", "Bundesliga", "Ligue 1", "Champions League"]
     conn = get_connection()
@@ -168,13 +211,7 @@ def ingest_odds_api_io_odds() -> int:
                     for outcome_row in market.get("odds", []):
                         if "label" in outcome_row:
                             continue
-                        for selection, price in outcome_row.items():
-                            try:
-                                price_val = float(price)
-                            except (TypeError, ValueError):
-                                continue
-                            _store_odds(conn, match_id, bookmaker, market_name, selection, price_val, "odds_api_io")
-                            count += 1
+                        count += _store_outcome_row(conn, match_id, bookmaker, market_name, outcome_row)
             conn.commit()  # per-event, not once at the end - see the comment in ingest_oddsapi_io_odds
     finally:
         conn.close()
