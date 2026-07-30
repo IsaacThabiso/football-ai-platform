@@ -102,19 +102,38 @@ def record_call(
 
 
 def remaining_quota_summary(provider: Provider, conn: sqlite3.Connection | None = None) -> dict:
-    """Used-vs-max per configured window, for the /admin/providers page."""
+    """Used-vs-max per configured window, for the /admin/providers page.
+
+    Limits in providers.yaml are PER KEY, and has_remaining_quota() enforces
+    them per key. This summary previously counted every key's calls together
+    and compared that total against a single key's limit, so a provider with
+    three keys legitimately showed "184/100" and "593/500" - alarming, and
+    wrong. The capacity is max x number of keys, and the per-key breakdown is
+    returned alongside so an individual key nearing its own ceiling is still
+    visible.
+    """
     own_conn = conn is None
     conn = conn or get_connection()
     try:
+        n_keys = max(len(provider.all_api_keys), 1)
         out = {}
         for limit in provider.limits:
             seconds = WINDOW_SECONDS[limit.window]
-            row = conn.execute(
-                "SELECT COUNT(*) AS c FROM api_usage_log "
-                "WHERE provider_name = ? AND called_at >= datetime('now', ?)",
-                (provider.name, f"-{seconds} seconds"),
-            ).fetchone()
-            out[limit.window] = {"used": row["c"], "max": limit.max_requests}
+            per_key = []
+            for key_index in range(n_keys):
+                row = conn.execute(
+                    "SELECT COUNT(*) AS c FROM api_usage_log "
+                    "WHERE provider_name = ? AND key_index = ? AND called_at >= datetime('now', ?)",
+                    (provider.name, key_index, f"-{seconds} seconds"),
+                ).fetchone()
+                per_key.append(row["c"])
+            out[limit.window] = {
+                "used": sum(per_key),
+                "max": limit.max_requests * n_keys,
+                "per_key": per_key,
+                "per_key_max": limit.max_requests,
+                "n_keys": n_keys,
+            }
         return out
     finally:
         if own_conn:

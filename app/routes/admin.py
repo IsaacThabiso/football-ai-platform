@@ -17,6 +17,32 @@ bp = Blueprint("admin", __name__, url_prefix="/admin")
 
 REPORTS_DIR = Path(__file__).resolve().parent.parent.parent / "data" / "reports"
 
+# (label, badge css class) - ordered by how the row should actually read.
+_STATUS_LABELS = {
+    "live": ("live", "good"),
+    "no_key": ("no key", "warn"),
+    "best_effort": ("best effort", "warn"),
+    "untested": ("untested", "warn"),
+    "disabled": ("disabled", "bad"),
+}
+
+
+def _effective_status(provider) -> str:
+    """What this provider is actually doing, not just what it's declared as.
+
+    A provider can be `status: active` in providers.yaml while holding no key -
+    correct semantically (the tier is a trust statement, not a readiness one),
+    but shown side by side it looked like an error. "no key" is the honest
+    label: nothing is broken, it simply isn't set up.
+    """
+    if not provider.is_configured:
+        return "no_key"
+    if provider.status in ("active",):
+        return "live"
+    if provider.status in ("best_effort", "untested"):
+        return provider.status
+    return "disabled"
+
 
 @bp.route("/providers")
 def providers():
@@ -33,6 +59,13 @@ def providers():
                 "configured": p.is_configured, "priority": p.priority,
                 "capabilities": ", ".join(p.capabilities),
                 "quota": remaining_quota_summary(p, conn),
+                "n_keys": len(p.all_api_keys),
+                # `status` is the declared trust tier and `is_configured` is
+                # "has a key" - both true statements, but rendering the tier
+                # alone put a green "active" pill next to "Configured: no",
+                # which reads as a contradiction. This collapses them into the
+                # one thing that actually matters: is this usable right now?
+                "effective_status": _effective_status(p),
                 "last_call_at": last_call["called_at"] if last_call else None,
                 "last_call_status": last_call["status"] if last_call else None,
             })
@@ -45,7 +78,9 @@ def providers():
         with open(report_files[-1], "r", encoding="utf-8") as f:
             latest_report = json.load(f)
 
-    return render_template("admin_providers.html", rows=rows, latest_report=latest_report)
+    return render_template(
+        "admin_providers.html", rows=rows, latest_report=latest_report, status_labels=_STATUS_LABELS
+    )
 
 
 _JOB_NAMES = {

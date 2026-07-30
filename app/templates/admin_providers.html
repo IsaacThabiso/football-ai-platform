@@ -3,23 +3,32 @@
 {% block content %}
 <h1>Provider Status</h1>
 {% if latest_report %}<p class="muted">Last diagnostic run: {{ latest_report.tested_at }}</p>{% endif %}
+<p class="muted"><strong>live</strong> = has a key and is in use. <strong>no key</strong> = nothing is
+broken, it simply isn't set up, and the router skips it. Quota is shown as total used across all of a
+provider's keys against their combined ceiling &mdash; limits are per key, so three keys means three times
+the capacity.</p>
 
 <table>
-    <thead><tr><th>Provider</th><th>Status</th><th>Configured</th><th>Capabilities</th><th>Quota</th><th>Last call</th></tr></thead>
+    <thead><tr><th>Provider</th><th>Status</th><th>Keys</th><th>Capabilities</th><th>Quota</th><th>Last call</th></tr></thead>
     <tbody>
         {% for r in rows %}
         <tr>
             <td>{{ r.display_name }}</td>
             <td>
-                {% if r.status == 'active' %}<span class="badge good">active</span>
-                {% elif r.status == 'best_effort' %}<span class="badge warn">best effort</span>
-                {% elif r.status == 'not_configured' %}<span class="badge bad">not configured</span>
-                {% else %}<span class="badge warn">{{ r.status }}</span>{% endif %}
+                {% set label, css = status_labels.get(r.effective_status, (r.effective_status, 'warn')) %}
+                <span class="badge {{ css }}">{{ label }}</span>
             </td>
-            <td>{{ 'yes' if r.configured else 'no' }}</td>
-            <td class="muted">{{ r.capabilities }}</td>
+            {# keyless providers (OpenLigaDB, Wikipedia) legitimately have 0 keys #}
+            <td class="muted">{{ r.n_keys if r.n_keys else ('keyless' if r.configured else '-') }}</td>
+            <td class="muted">{{ r.capabilities or '-' }}</td>
             <td class="muted">
-                {% if r.quota %}{% for window, u in r.quota.items() %}{{ u.used }}/{{ u.max }} per {{ window }}&nbsp;{% endfor %}
+                {% if r.quota %}
+                    {% for window, u in r.quota.items() %}
+                    <div title="per key: {{ u.per_key|join(', ') }} (limit {{ u.per_key_max }} each)">
+                        {{ u.used }}/{{ u.max }} per {{ window }}
+                        {% if u.n_keys > 1 %}<span style="opacity:0.7;">({{ u.n_keys }} keys)</span>{% endif %}
+                    </div>
+                    {% endfor %}
                 {% else %}no limit{% endif %}
             </td>
             <td class="muted">{{ r.last_call_at or 'never' }} {% if r.last_call_status %}({{ r.last_call_status }}){% endif %}</td>
