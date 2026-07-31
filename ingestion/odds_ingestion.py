@@ -115,10 +115,25 @@ def ingest_the_odds_api(league_names: list[str] | None = None) -> int:
 RELEVANT_ODDSAPI_IO_MARKET_TYPES = {"1x2", "bothteamsscore", "totals"}
 
 
+# OddsPapi's `period` for a whole-match market. Anything else is a segment
+# (p1 = first half, p2 = second half) and prices a different event entirely.
+FULL_MATCH_PERIOD = "fulltime"
+
+
 def _build_oddsapi_io_market_catalog() -> dict[int, dict]:
     """OddsPapi identifies markets/outcomes by numeric ID, not name - /v4/markets
-    is the ~33k-row catalog that resolves them. Flattened by outcomeId (globally
-    unique across the catalog), fetched fresh per ingestion run."""
+    is the ~33k-row catalog that resolves them. Flattened by outcomeId, which is
+    genuinely globally unique (verified: 68,689 ids, zero collisions, zero reuse
+    across sports), fetched fresh per ingestion run.
+
+    Carries `period`, which the previous version dropped. That omission silently
+    pooled whole-match and half-match prices under one label for EVERY market
+    type - `1x2` merged Full Time Result with First Half Result, `totals` merged
+    Over Under Full Time with Over Under First Half, and `bothteamsscore` did
+    the same. The visible symptom was a bimodal `totals / over 2.5`: roughly
+    60% of books near 1.45 (the real full-match price) and 40% near 4.0 (the
+    first-half price for the same line).
+    """
     r = call_specific("oddsapi_io", "markets")
     if not r.ok or not r.data:
         return {}
@@ -128,9 +143,25 @@ def _build_oddsapi_io_market_catalog() -> dict[int, dict]:
             catalog[outcome["outcomeId"]] = {
                 "market_type": market.get("marketType"),
                 "handicap": market.get("handicap"),
+                "period": market.get("period"),
                 "outcome_name": outcome.get("outcomeName"),
             }
     return catalog
+
+
+def _oddsapi_io_market_label(meta: dict) -> str:
+    """Market name that keeps different periods apart.
+
+    Whole-match markets keep the bare type ("totals"), so existing mappings in
+    config/odds_market_map.yaml continue to resolve. Segment markets get a
+    suffix ("totals_p1"), which keeps the data without letting it contaminate
+    the full-match line it is not comparable to.
+    """
+    market_type = meta["market_type"]
+    period = meta.get("period")
+    if not period or period == FULL_MATCH_PERIOD:
+        return market_type
+    return f"{market_type}_{period}"
 
 
 def ingest_oddsapi_io_odds(days_ahead: int = 3) -> int:
@@ -170,7 +201,10 @@ def ingest_oddsapi_io_odds(days_ahead: int = 3) -> int:
                             selection = meta["outcome_name"]
                             if meta["market_type"] == "totals" and meta["handicap"]:
                                 selection = f"{selection} {meta['handicap']}"
-                            _store_odds(conn, match_id, bookmaker, meta["market_type"], selection, float(price), "oddsapi_io")
+                            _store_odds(
+                                conn, match_id, bookmaker, _oddsapi_io_market_label(meta),
+                                selection, float(price), "oddsapi_io",
+                            )
                             count += 1
             # Per-fixture commit, not one at the very end: call_specific() logs to
             # api_usage_log on its own connection, and this loop makes a network
