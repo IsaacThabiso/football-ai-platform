@@ -35,36 +35,61 @@ def test_unconfigured_provider_reports_not_configured():
     assert p.env_key == "SPORTSCORE_IO_KEY"
 
 
-def test_fallback_keys_configured_for_bzzoiro():
+def _configure(monkeypatch, provider_name: str, *values):
+    """Set exactly `values` as this provider's keys, clearing every other slot.
+
+    Slot names come from the registry rather than being hardcoded. They used to
+    be hardcoded to three, so adding a fourth key to providers.yaml left the
+    real .env value sitting in slot 4 - which broke the count assertions here
+    and printed a live key into pytest's failure output.
+    """
+    provider = registry.get(provider_name)
+    env_names = [provider.env_key] + list(provider.fallback_env_keys)
+    for name, value in zip(env_names, values):
+        monkeypatch.setenv(name, value)
+    for name in env_names[len(values):]:
+        monkeypatch.delenv(name, raising=False)
+    provider.reset_key_index()
+    return provider
+
+
+def test_fallback_keys_are_numbered_slots_of_the_primary():
     p = registry.get("bzzoiro")
-    assert p.fallback_env_keys == ["BZZOIRO_API_KEY_2", "BZZOIRO_API_KEY_3"]
+    assert p.fallback_env_keys, "bzzoiro should declare fallback key slots"
+    assert p.fallback_env_keys == [f"{p.env_key}_{i}" for i in range(2, len(p.fallback_env_keys) + 2)]
+
+
+def test_multi_key_providers_declare_more_than_one_slot():
+    """The whole point of the fallback chain is that a rate-limited key doesn't
+    take the provider down with it."""
+    for name in ("bzzoiro", "exa", "tavily", "mistral", "odds_api_io"):
+        assert len(registry.get(name).fallback_env_keys) >= 1
 
 
 def test_all_api_keys_skips_unset_fallback_slots(monkeypatch):
-    p = registry.get("bzzoiro")
-    monkeypatch.setenv("BZZOIRO_API_KEY", "primary-value")
-    monkeypatch.setenv("BZZOIRO_API_KEY_2", "fallback-value")
-    monkeypatch.delenv("BZZOIRO_API_KEY_3", raising=False)
+    p = _configure(monkeypatch, "bzzoiro", "primary-value", "fallback-value")
     assert p.all_api_keys == ["primary-value", "fallback-value"]
 
 
 def test_advance_key_rotates_then_reports_exhausted(monkeypatch):
-    p = registry.get("bzzoiro")
-    monkeypatch.setenv("BZZOIRO_API_KEY", "primary-value")
-    monkeypatch.setenv("BZZOIRO_API_KEY_2", "fallback-value")
-    monkeypatch.delenv("BZZOIRO_API_KEY_3", raising=False)
-    p.reset_key_index()
+    p = _configure(monkeypatch, "bzzoiro", "primary-value", "fallback-value")
     assert p.api_key == "primary-value"
     assert p.advance_key() is True
     assert p.api_key == "fallback-value"
-    assert p.advance_key() is False  # no third key configured
+    assert p.advance_key() is False  # only two keys configured
     assert p.api_key == "fallback-value"  # stays on the last valid key, doesn't go out of range
 
 
+def test_advance_key_walks_every_configured_slot(monkeypatch):
+    p = _configure(monkeypatch, "bzzoiro", "k1", "k2", "k3", "k4")
+    seen = [p.api_key]
+    while p.advance_key():
+        seen.append(p.api_key)
+    assert seen == ["k1", "k2", "k3", "k4"]
+
+
 def test_reset_key_index_returns_to_primary(monkeypatch):
-    p = registry.get("bzzoiro")
-    monkeypatch.setenv("BZZOIRO_API_KEY", "primary-value")
-    monkeypatch.setenv("BZZOIRO_API_KEY_2", "fallback-value")
+    p = _configure(monkeypatch, "bzzoiro", "primary-value", "fallback-value")
     p.advance_key()
     assert p.api_key == "fallback-value"
     p.reset_key_index()

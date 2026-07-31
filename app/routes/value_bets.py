@@ -21,49 +21,27 @@ when it did:
     genuine probability estimate, which is the fair thing to disagree with.
 """
 
-from statistics import median
-
 from flask import Blueprint, render_template
 
 from core.db import get_connection
 from models.market_registry import registry as market_registry
 from models.odds_market_map import registry as odds_map
+from models.odds_math import devigged_probability, implied_prob
 
 bp = Blueprint("value_bets", __name__)
 
 EDGE_THRESHOLD = 0.10
 MIN_HISTORY_MATCHES = 3
-# A complete market should de-vig to an overround a little above 1. Anything
-# outside this band means we're missing legs or looking at junk data, and a
-# "true" probability derived from it would be meaningless.
-MIN_OVERROUND = 1.0
-MAX_OVERROUND = 1.60
 
-
-def _implied_prob_from_odds(decimal_odds: float) -> float:
-    return 1.0 / decimal_odds if decimal_odds and decimal_odds > 0 else 0.0
+# Median-consensus and de-vigging live in models/odds_math.py so this route and
+# agents/odds_agent.py cannot drift apart - two implementations that disagree
+# would give two different "fair" prices for the same match with no way to tell
+# which page was lying.
+_implied_prob_from_odds = implied_prob
 
 
 def _devigged_probability(prices: dict[str, list[float]], candidate) -> float | None:
-    """Bookmaker's true probability for `candidate.selection`, with the house
-    margin removed. Returns None when the exclusive set isn't fully priced -
-    a partial set can't be normalized without inventing the missing legs.
-    """
-    implied: dict[str, float] = {}
-    for selection in candidate.full_set:
-        book_prices = prices.get(selection)
-        if not book_prices:
-            return None
-        consensus = median(book_prices)
-        p = _implied_prob_from_odds(consensus)
-        if p <= 0:
-            return None
-        implied[selection] = p
-
-    overround = sum(implied.values())
-    if not (MIN_OVERROUND <= overround <= MAX_OVERROUND):
-        return None
-    return implied[candidate.selection] / overround
+    return devigged_probability(prices, candidate.selection, candidate.devig_with)
 
 
 @bp.route("/value-bets")

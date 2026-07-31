@@ -43,12 +43,20 @@ class _FakeClient:
 
 
 def _bzzoiro_with_keys(monkeypatch, *values):
-    env_names = ["BZZOIRO_API_KEY", "BZZOIRO_API_KEY_2", "BZZOIRO_API_KEY_3"]
+    """Configure bzzoiro with exactly `values` as its keys.
+
+    The slot list is read from the registry rather than hardcoded - it was
+    hardcoded to three names, so adding a fourth key to providers.yaml left the
+    real .env value in slot 4 and silently broke every count-based assertion
+    here (and printed a live key into the failure output).
+    """
+    provider = registry.get("bzzoiro")
+    env_names = [provider.env_key] + list(provider.fallback_env_keys)
     for name, value in zip(env_names, values):
         monkeypatch.setenv(name, value)
     for name in env_names[len(values):]:
         monkeypatch.delenv(name, raising=False)
-    return registry.get("bzzoiro")
+    return provider
 
 
 def test_rotates_to_fallback_key_on_401_then_succeeds(monkeypatch):

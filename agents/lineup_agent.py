@@ -38,8 +38,16 @@ class LineupAgent(Agent):
     name = "lineup"
     description = "Expected lineup, injuries and suspensions for an upcoming fixture."
 
+    requires_capabilities = ("web_search",)
+
     def should_run(self, context: dict) -> bool:
-        return bool(context.get("home_name") and context.get("away_name"))
+        if not (context.get("home_name") and context.get("away_name")):
+            return False
+        # Skip when this fixture already has fresh lineup findings. Without
+        # this the agent re-ran its searches on every coordinator pass and
+        # re-fetched identical results - pure quota waste, caught by running
+        # two passes back to back and seeing 8 findings written twice.
+        return self.name not in (context.get("fresh_kinds") or set())
 
     def run(self, context: dict) -> AgentResult:
         home, away = context.get("home_name"), context.get("away_name")

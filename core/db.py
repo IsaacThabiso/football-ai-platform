@@ -325,6 +325,21 @@ CREATE TABLE IF NOT EXISTS player_season_stats (
     UNIQUE(player_id, league_id, season, source_provider)
 );
 
+-- One row per agent invocation. Exists so that "the agent ran and found
+-- nothing" is distinguishable from "the agent never ran" - the exact ambiguity
+-- that made star-predictions look like the AI was never wired up, when in fact
+-- the call had failed and the template silently rendered an empty string.
+-- `reason` is populated on every non-success outcome.
+CREATE TABLE IF NOT EXISTS agent_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent TEXT NOT NULL,
+    match_id INTEGER REFERENCES matches(id),
+    ok INTEGER NOT NULL DEFAULT 0,
+    findings INTEGER NOT NULL DEFAULT 0,
+    reason TEXT,
+    ran_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS model_registry (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     market TEXT NOT NULL,
@@ -376,6 +391,7 @@ CREATE INDEX IF NOT EXISTS idx_odds_match_market ON odds(match_id, market);
 CREATE INDEX IF NOT EXISTS idx_odds_latest_price
     ON odds(match_id, bookmaker, market, selection, fetched_at DESC);
 CREATE INDEX IF NOT EXISTS idx_match_research_match ON match_research(match_id, kind);
+CREATE INDEX IF NOT EXISTS idx_agent_runs_match ON agent_runs(match_id, agent, ran_at DESC);
 CREATE INDEX IF NOT EXISTS idx_corners_match ON corners(match_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_match ON predictions(match_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_market ON predictions(market);

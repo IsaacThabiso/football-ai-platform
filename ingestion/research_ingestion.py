@@ -77,6 +77,14 @@ def _news_snippets(query: str) -> list[dict]:
             "content": str(body)[:MAX_SNIPPET_CHARS],
             "url": item.get("url") or item.get("link"),
             "provider": r.provider,
+            # News providers usually date their articles; search providers
+            # usually don't. Passed through so the news agent can decay
+            # confidence by age instead of treating a week-old injury note the
+            # same as this morning's. Providers disagree on the field name.
+            "published": (
+                item.get("published") or item.get("publishedAt")
+                or item.get("pubDate") or item.get("published_date")
+            ),
         })
     return out
 

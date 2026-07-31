@@ -1,0 +1,135 @@
+# Source reliability tiers for the News Intelligence Agent.
+#
+# Matched against a result's URL host (suffix match, so "www.bbc.co.uk" and
+# "bbc.co.uk" both hit). Anything unlisted falls to `default_tier` - unknown is
+# treated as weak rather than as bad, because an unrecognised host is often a
+# perfectly good local outlet we simply haven't catalogued.
+#
+# The point of tiering is that a club's own site announcing an injury is worth
+# far more than an aggregator repeating a rumour, and the model should weight
+# them accordingly rather than treating every hit as equal evidence.
+
+tiers:
+  # Clubs and governing bodies announcing their own news - as close to fact as
+  # this pipeline can get.
+  official:
+    weight: 1.0
+    hosts:
+      - premierleague.com
+      - uefa.com
+      - fifa.com
+      - bundesliga.com
+      - laliga.com
+      - legaseriea.it
+      - ligue1.com
+      - mlssoccer.com
+      - cbf.com.br
+      - eredivisie.nl
+      - arsenal.com
+      - liverpoolfc.com
+      - manutd.com
+      - mancity.com
+      - chelseafc.com
+      - tottenhamhotspur.com
+      - realmadrid.com
+      - fcbarcelona.com
+      - fcbayern.com
+      - juventus.com
+      - acmilan.com
+      - inter.it
+      - psg.fr
+      - ajax.nl
+      - bvb.de
+
+  # Established outlets with staffed football desks and named reporters.
+  established:
+    weight: 0.85
+    hosts:
+      - bbc.co.uk
+      - bbc.com
+      - skysports.com
+      - theguardian.com
+      - reuters.com
+      - apnews.com
+      - espn.com
+      - theathletic.com
+      - lequipe.fr
+      - marca.com
+      - as.com
+      - kicker.de
+      - gazzetta.it
+      - telegraph.co.uk
+      - independent.co.uk
+      - nytimes.com
+      - si.com
+      # Non-Anglophone outlets. The list was initially English-only, so live
+      # German-league queries returned nothing but "unknown" hosts even when
+      # the top result was the national broadcaster's sports desk.
+      - sportschau.de      # ARD's sports service
+      - sport1.de
+      - transfermarkt.de
+      - bild.de
+      - faz.net
+      - sueddeutsche.de
+      - lefigaro.fr
+      - rmcsport.bfmtv.com
+      - mundodeportivo.com
+      - sport.es
+      - corrieredellosport.it
+      - tuttosport.com
+      - globo.com
+      - ge.globo.com
+      - record.pt
+      - abola.pt
+      - vg.no
+      - nrk.no
+      - aftonbladet.se
+      - hs.fi
+
+  # Regional and local papers - real newsrooms that often break club news
+  # first, but with less editorial reach than the national outlets above.
+  regional:
+    weight: 0.7
+    hosts:
+      - op-online.de
+      - tz.de
+      - merkur.de
+      - hessenschau.de
+      - liverpoolecho.co.uk
+      - manchestereveningnews.co.uk
+      - football.london
+      - birminghammail.co.uk
+      - chroniclelive.co.uk
+      - yorkshirepost.co.uk
+
+  # Aggregators and stats sites - usually accurate but derivative, and often
+  # restating someone else's reporting.
+  aggregator:
+    weight: 0.6
+    hosts:
+      - goal.com
+      - transfermarkt.com
+      - transfermarkt.co.uk
+      - sofascore.com
+      - flashscore.com
+      - whoscored.com
+      - footballtransfers.com
+      - onefootball.com
+      - 90min.com
+      - sportskeeda.com
+
+  # Betting-preview and tipster sites. Frequently surfaced by search for
+  # fixture queries, but they are downstream of everything else and often
+  # recycle stale team news, so they are ranked lowest of the known tiers.
+  preview:
+    weight: 0.35
+    hosts:
+      - oddschecker.com
+      - betting.com
+      - forebet.com
+      - scoreo.com
+      - windrawwin.com
+      - footballpredictions.net
+
+default_tier: unknown
+default_weight: 0.4

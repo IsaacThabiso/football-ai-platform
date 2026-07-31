@@ -21,7 +21,7 @@ providers:
   bzzoiro:
     display_name: "Bzzoiro Sports Data"
     env_key: BZZOIRO_API_KEY
-    fallback_env_keys: [BZZOIRO_API_KEY_2, BZZOIRO_API_KEY_3]
+    fallback_env_keys: [BZZOIRO_API_KEY_2, BZZOIRO_API_KEY_3, BZZOIRO_API_KEY_4]
     base_url: "https://sports.bzzoiro.com"
     auth: {type: header, name: "Authorization", prefix: "Token "}
     capabilities: [fixtures, results, odds, corners, stats_detailed, predictions_builtin, live_scores, leagues]
@@ -103,7 +103,7 @@ providers:
   oddsapi_io:
     display_name: "OddsPapi"
     env_key: ODDSAPI_IO_KEY
-    fallback_env_keys: [ODDSAPI_IO_KEY_2, ODDSAPI_IO_KEY_3]
+    fallback_env_keys: [ODDSAPI_IO_KEY_2, ODDSAPI_IO_KEY_3, ODDSAPI_IO_KEY_4]
     base_url: "https://api.oddspapi.io"
     auth: {type: query, name: apiKey}
     capabilities: [odds]
@@ -117,7 +117,7 @@ providers:
   odds_api_io:
     display_name: "Odds-API.io"
     env_key: ODDS_API_IO_KEY
-    fallback_env_keys: [ODDS_API_IO_KEY_2, ODDS_API_IO_KEY_3]
+    fallback_env_keys: [ODDS_API_IO_KEY_2, ODDS_API_IO_KEY_3, ODDS_API_IO_KEY_4]
     base_url: "https://api.odds-api.io/v3"
     auth: {type: query, name: apiKey}
     capabilities: [odds]
@@ -169,7 +169,7 @@ providers:
   sportsdataio:
     display_name: "SportsDataIO"
     env_key: SPORTSDATAIO_KEY
-    fallback_env_keys: [SPORTSDATAIO_KEY_2, SPORTSDATAIO_KEY_3]
+    fallback_env_keys: [SPORTSDATAIO_KEY_2, SPORTSDATAIO_KEY_3, SPORTSDATAIO_KEY_4]
     base_url: "https://api.sportsdata.io/v4/soccer"
     auth: {type: header, name: "Ocp-Apim-Subscription-Key", prefix: ""}
     capabilities: [live_scores, fixtures, standings, player_stats, injuries, odds]
@@ -222,7 +222,7 @@ providers:
   mistral:
     display_name: "Mistral"
     env_key: MISTRAL_API_KEY
-    fallback_env_keys: [MISTRAL_API_KEY_2, MISTRAL_API_KEY_3]
+    fallback_env_keys: [MISTRAL_API_KEY_2, MISTRAL_API_KEY_3, MISTRAL_API_KEY_4]
     base_url: "https://api.mistral.ai/v1"
     auth: {type: header, name: "Authorization", prefix: "Bearer "}
     capabilities: [llm_narrative]
@@ -307,7 +307,7 @@ providers:
   exa:
     display_name: "Exa AI Search"
     env_key: EXA_AI_SEARCH_KEY
-    fallback_env_keys: [EXA_AI_SEARCH_KEY_2, EXA_AI_SEARCH_KEY_3]
+    fallback_env_keys: [EXA_AI_SEARCH_KEY_2, EXA_AI_SEARCH_KEY_3, EXA_AI_SEARCH_KEY_4]
     base_url: "https://api.exa.ai"
     auth: {type: header, name: "x-api-key", prefix: ""}
     capabilities: [web_search]
@@ -321,7 +321,7 @@ providers:
   tavily:
     display_name: "Tavily"
     env_key: TAVILY_API_KEY
-    fallback_env_keys: [TAVILY_API_KEY_2, TAVILY_API_KEY_3]
+    fallback_env_keys: [TAVILY_API_KEY_2, TAVILY_API_KEY_3, TAVILY_API_KEY_4]
     base_url: "https://api.tavily.com"
     auth: {type: body, name: api_key}
     capabilities: [web_search]
@@ -361,7 +361,7 @@ providers:
   serpstack:
     display_name: "SerpStack"
     env_key: SERPSTACK_API_KEY
-    fallback_env_keys: [SERPSTACK_API_KEY_2, SERPSTACK_API_KEY_3]
+    fallback_env_keys: [SERPSTACK_API_KEY_2, SERPSTACK_API_KEY_3, SERPSTACK_API_KEY_4]
     base_url: "http://api.serpstack.com"
     auth: {type: query, name: access_key}
     capabilities: [web_search]
@@ -409,7 +409,7 @@ providers:
   currentsapi:
     display_name: "CurrentsAPI"
     env_key: CURRENTSAPI_KEY
-    fallback_env_keys: [CURRENTSAPI_KEY_2, CURRENTSAPI_KEY_3]
+    fallback_env_keys: [CURRENTSAPI_KEY_2, CURRENTSAPI_KEY_3, CURRENTSAPI_KEY_4]
     base_url: "https://api.currentsapi.services/v1"
     auth: {type: query, name: apiKey}
     capabilities: [news]
