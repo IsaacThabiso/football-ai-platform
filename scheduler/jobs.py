@@ -100,6 +100,19 @@ def job_run_standings_mismatch_scan():
         conn.close()
 
 
+def job_backfill_history():
+    """Keep deepening match history.
+
+    This is the only lever that moves model discrimination: form features are
+    averages over past results, and with 77% of fixtures having a side under
+    five prior matches, those averages were noise. Bounded per run and resumable
+    via ingest_state, so it walks the provider's ~69,000 finished events over
+    successive cycles instead of one long blocking pass.
+    """
+    from ingestion.history_backfill import backfill_finished_history
+    logger.info(f"history backfill: {backfill_finished_history()}")
+
+
 def job_run_agents():
     """Specialist agents (currently lineup/availability) over near-term
     fixtures. Separate from job_ingest_match_research because it targets
