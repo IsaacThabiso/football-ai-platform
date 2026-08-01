@@ -31,6 +31,55 @@ providers:
     test_endpoint: "/api/v2/leagues/?limit=1"
     notes: "No stated rate limit per user - primary bulk workhorse, ~30+ leagues, covers fixtures/odds/corners in one pass"
 
+  rss:
+    display_name: "RSS feeds (keyless)"
+    env_key: null
+    base_url: ""
+    auth: {}
+    capabilities: [news]
+    limits: []
+    priority: 1
+    status: active
+    notes: >
+      Keyless, unmetered football news from the feeds in config/rss_feeds.yaml.
+      Exists so team-news coverage does not stop when the metered search/news
+      keys hit their daily caps - news retrieval is what exhausts them first.
+      base_url is empty because each feed lives on a different host; the adapter
+      is passed the full url.
+
+  wikidata:
+    display_name: "Wikidata (SPARQL)"
+    env_key: null
+    base_url: "https://query.wikidata.org"
+    auth: {}
+    capabilities: [reference_info, venues]
+    limits:
+      - {window: minute, max_requests: 30}   # self-imposed; the endpoint asks for courteous use
+    priority: 1
+    status: active
+    requires_user_agent: true
+    notes: >
+      Keyless SPARQL. The only configured source for stadium COORDINATES, which
+      travel-distance and weather lookups both need and no football API here
+      supplies. Also capacity, surface and founding date. Reference data only -
+      it can never serve a probability-bearing capability.
+
+  football_data_uk:
+    display_name: "football-data.co.uk (historical CSV archive)"
+    env_key: null
+    base_url: "https://www.football-data.co.uk"
+    auth: {}
+    capabilities: [historical_csv]
+    limits: []
+    priority: 1
+    status: active
+    test_endpoint: "/mmz4281/2526/E0.csv"
+    notes: >
+      Keyless bulk archive, 22 European divisions back to 1993/94. The ONLY source
+      here with corners/cards/shots/referee before mid-2025 - Bzzoiro's per-match
+      stats start 2025-06. Whole-season CSVs, cached on disk; free for personal use.
+      Referee column is populated for English/Scottish divisions only.
+
   football_data_org:
     display_name: "Football-Data.org"
     env_key: FOOTBALL_DATA_API_TOKEN

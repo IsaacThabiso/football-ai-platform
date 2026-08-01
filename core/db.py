@@ -36,7 +36,43 @@ CREATE TABLE IF NOT EXISTS teams (
     name TEXT NOT NULL,
     short_name TEXT,
     country TEXT,
-    league_id INTEGER REFERENCES leagues(id)
+    league_id INTEGER REFERENCES leagues(id),
+    venue_id INTEGER REFERENCES venues(id),
+    wikidata_id TEXT,
+    -- Squad strength, from the Kaggle transfermarkt export. Total squad market
+    -- value is the single best available proxy for how good a side is that does
+    -- not come from results we already model - so unlike form, it carries
+    -- information the match history does not already contain.
+    squad_market_value_eur INTEGER,
+    squad_size INTEGER,
+    average_age REAL,
+    strength_source TEXT,
+    strength_fetched_at TEXT
+);
+
+-- Stadium reference data, from Wikidata. Coordinates are the point of it: they
+-- give travel distance between two clubs and a location to ask a weather API
+-- about, neither of which any configured football provider supplies.
+--
+-- `source_confidence` records how sure the name match was. A club name maps to
+-- several Wikidata entities ("Liverpool F.C." also matches a Montevideo club, a
+-- reserves side and an amateur club of the same name), so a row that was
+-- matched loosely must be distinguishable from one matched exactly rather than
+-- silently presented as equally good.
+CREATE TABLE IF NOT EXISTS venues (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    city TEXT,
+    country TEXT,
+    capacity INTEGER,
+    surface TEXT,
+    latitude REAL,
+    longitude REAL,
+    opened TEXT,
+    wikidata_id TEXT UNIQUE,
+    source_provider TEXT,
+    source_confidence TEXT,
+    fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE IF NOT EXISTS league_provider_map (
@@ -84,6 +120,7 @@ CREATE TABLE IF NOT EXISTS matches (
     home_score_ht INTEGER,
     away_score_ht INTEGER,
     primary_source TEXT,
+    referee TEXT,
     raw_data TEXT,
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -450,6 +487,27 @@ def _migrate_additive_columns(conn: sqlite3.Connection) -> None:
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(player_season_stats)")}
     if "minutes_played" not in existing:
         conn.execute("ALTER TABLE player_season_stats ADD COLUMN minutes_played INTEGER")
+
+    # football-data.co.uk carries the referee name for the English and Scottish
+    # divisions (measured: populated there, empty everywhere else), which is the
+    # only referee feed configured. Stored on the match rather than in its own
+    # table because it is one nullable string per match with no other attributes.
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(matches)")}
+    if "referee" not in existing:
+        conn.execute("ALTER TABLE matches ADD COLUMN referee TEXT")
+
+    # Venue metadata (Wikidata). Coordinates are what the travel and weather
+    # agents need and no football provider here supplies.
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(teams)")}
+    if "venue_id" not in existing:
+        conn.execute("ALTER TABLE teams ADD COLUMN venue_id INTEGER REFERENCES venues(id)")
+    if "wikidata_id" not in existing:
+        conn.execute("ALTER TABLE teams ADD COLUMN wikidata_id TEXT")
+    for column, ddl in (("squad_market_value_eur", "INTEGER"), ("squad_size", "INTEGER"),
+                        ("average_age", "REAL"), ("strength_source", "TEXT"),
+                        ("strength_fetched_at", "TEXT")):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE teams ADD COLUMN {column} {ddl}")
 
 
 def init_db(db_path: Path = DB_PATH) -> None:

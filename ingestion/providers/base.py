@@ -14,6 +14,25 @@ from core.orchestrator import ProviderError, ProviderTimeoutError, RateLimitErro
 from core.provider_registry import registry
 
 
+def repair_mojibake(text: str) -> str:
+    """Undo a UTF-8 body that was decoded as ISO-8859-1.
+
+    requests follows RFC 2616 and falls back to ISO-8859-1 for a text/* response
+    that declares no charset, which is how "Preußen Münster" arrives as
+    "PreuÃen MÃ¼nster" and "Kovač" as "KovaÄ". Round-tripping through latin-1
+    recovers the original bytes. If the text was decoded correctly, the encode
+    raises and the original is returned untouched, so this is safe to apply
+    unconditionally.
+
+    Hit on two independent feeds - football-data.co.uk's CSVs and several RSS
+    feeds - so it lives here rather than in either adapter.
+    """
+    try:
+        return text.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return text
+
+
 class BaseProviderAdapter:
     provider_name: str = ""
 
