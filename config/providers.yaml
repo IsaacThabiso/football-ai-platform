@@ -24,7 +24,7 @@ providers:
     fallback_env_keys: [BZZOIRO_API_KEY_2, BZZOIRO_API_KEY_3, BZZOIRO_API_KEY_4]
     base_url: "https://sports.bzzoiro.com"
     auth: {type: header, name: "Authorization", prefix: "Token "}
-    capabilities: [fixtures, results, odds, corners, stats_detailed, predictions_builtin, live_scores, leagues]
+    capabilities: [fixtures, results, odds, corners, stats_detailed, predictions_builtin, live_scores, leagues, squads, player_stats]
     limits: []
     priority: 1
     status: active

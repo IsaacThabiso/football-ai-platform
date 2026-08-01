@@ -28,7 +28,8 @@ def _season_aggregate_rate(conn: sqlite3.Connection, player_id: int, appearances
     confidence level so the approximation is never mistaken for measured data.
     """
     row = conn.execute(
-        "SELECT SUM(goals) AS goals, SUM(played_matches) AS played FROM player_season_stats "
+        "SELECT SUM(goals) AS goals, SUM(played_matches) AS played, "
+        "       SUM(COALESCE(minutes_played, 0)) AS minutes FROM player_season_stats "
         "WHERE player_id=?",
         (player_id,),
     ).fetchone()
@@ -38,7 +39,22 @@ def _season_aggregate_rate(conn: sqlite3.Connection, player_id: int, appearances
             "sample_size": appearances, "confidence": "low",
         }
 
-    goals, played = row["goals"] or 0, row["played"]
+    goals, played, minutes = row["goals"] or 0, row["played"], row["minutes"] or 0
+
+    if minutes >= MIN_MINUTES_FOR_RATE:
+        # Real minutes: an exact per-90 rate, no assumption required. Bzzoiro
+        # reports actual minutes per appearance, so this is the preferred path.
+        return {
+            "goals_per_90": (goals / minutes) * 90,
+            "avg_minutes_5": minutes / played if played else None,
+            "appearance_rate": None,
+            "sample_size": played,
+            "confidence": "season_minutes",
+        }
+
+    # No minutes recorded (football-data.org's scorer tables give goals and
+    # appearances only), so assume a full 90 each time. That understates a
+    # substitute's true rate, which is the safe direction to be wrong in.
     return {
         # goals / (played * 90) * 90 reduces to goals / played.
         "goals_per_90": goals / played,

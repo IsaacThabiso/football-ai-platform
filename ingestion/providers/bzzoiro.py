@@ -36,6 +36,33 @@ class BzzoiroAdapter(BaseProviderAdapter):
             return None
         return {"home_corners": home["corner_kicks"], "away_corners": away["corner_kicks"]}
 
+    def fetch_squads(self, team_id: str, limit: int = 100, **_):
+        """Squad for a team. Confirmed shape: GET /api/v2/players/?team_id=N ->
+        paginated {"count": N, "results": [{id, name, position, jersey_number,
+        nationality, availability, rating, ...}]}."""
+        data = self._request("GET", "/api/v2/players/", params={"team_id": team_id, "limit": limit})
+        if not data:
+            return []
+        return data if isinstance(data, list) else data.get("results", [])
+
+    def fetch_player_stats(self, player_id: str, limit: int = 50, **_):
+        """PER-MATCH statistics for one player.
+
+        Confirmed shape: GET /api/v2/players/{id}/stats/ -> paginated results
+        of {player_id, event_id, team_id, minutes_played, goals, goal_assist,
+        expected_goals, rating, shots, cards, ...}.
+
+        This is the reason the goalscorer model can work at all: real minutes
+        AND goals per appearance, from a provider with no rate limit. The only
+        other source for per-match player data is API-Football at 100 calls/day
+        per key, which was fully consumed by fixture ingestion before it ever
+        delivered a row - player_match_stats sat at zero for that entire time.
+        """
+        data = self._request("GET", f"/api/v2/players/{player_id}/stats/", params={"limit": limit})
+        if not data:
+            return []
+        return data if isinstance(data, list) else data.get("results", [])
+
     def fetch_live_scores(self, limit: int = 50, **_):
         data = self._request("GET", "/api/v2/events/live/", params={"limit": limit})
         return (data or {}).get("events", [])

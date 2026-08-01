@@ -320,6 +320,10 @@ CREATE TABLE IF NOT EXISTS player_season_stats (
     assists INTEGER,
     penalties INTEGER,
     played_matches INTEGER,
+    -- Actual minutes where the provider reports them. Preferred over
+    -- played_matches for the rate, since it needs no assumption about how long
+    -- a player was on the pitch.
+    minutes_played INTEGER,
     source_provider TEXT NOT NULL,
     fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE(player_id, league_id, season, source_provider)
@@ -428,6 +432,15 @@ def _migrate_additive_columns(conn: sqlite3.Connection) -> None:
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(match_research)")}
     if "confidence" not in existing:
         conn.execute("ALTER TABLE match_research ADD COLUMN confidence REAL")
+
+    # Real minutes turn the season aggregate from an approximation into an
+    # exact per-90 rate. football-data.org's scorer tables give goals and
+    # appearances only, forcing an "assume a full 90 each time" assumption that
+    # understates substitutes; Bzzoiro's per-match player stats carry actual
+    # minutes, so where they exist the rate needs no assumption at all.
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(player_season_stats)")}
+    if "minutes_played" not in existing:
+        conn.execute("ALTER TABLE player_season_stats ADD COLUMN minutes_played INTEGER")
 
 
 def init_db(db_path: Path = DB_PATH) -> None:
