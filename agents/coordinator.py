@@ -11,6 +11,8 @@ rotates a provider's own keys on 401/403/429, and skips providers out of quota.
 """
 
 import logging
+import sqlite3
+import time
 
 from agents.base import Agent, AgentResult
 from agents.lineup_agent import agent as lineup_agent
@@ -41,29 +43,68 @@ def _budget_blocked(agent: Agent) -> str | None:
     return None
 
 
+STORE_RETRIES = 4
+STORE_BACKOFF_SECONDS = 1.5
+
+
+def _write_with_retry(conn, write) -> int:
+    """Run `write(conn)` inside a commit, retrying while SQLite is busy.
+
+    Flask, the scheduler and any manual run share one SQLite writer, and a
+    long-running job can hold it past the 5s busy_timeout. Observed live: a
+    lock discarded 21 news findings that had already been paid for in provider
+    quota. Waiting a few seconds beats throwing away fetched data - or, for the
+    run ledger, losing the record of what an agent actually did.
+    """
+    last_error: Exception | None = None
+    for attempt in range(STORE_RETRIES):
+        try:
+            result = write(conn)
+            conn.commit()
+            return result
+        except sqlite3.OperationalError as e:
+            if "locked" not in str(e).lower() and "busy" not in str(e).lower():
+                raise
+            last_error = e
+            conn.rollback()
+            if attempt + 1 < STORE_RETRIES:
+                time.sleep(STORE_BACKOFF_SECONDS * (attempt + 1))
+    raise last_error if last_error else RuntimeError("write failed without an error")
+
+
 def _record_run(conn, match_id: int, result: AgentResult) -> None:
-    conn.execute(
-        "INSERT INTO agent_runs (agent, match_id, ok, findings, reason) VALUES (?,?,?,?,?)",
-        (result.agent, match_id, int(result.ok), result.stored_count, result.reason),
-    )
+    def write(c):
+        c.execute(
+            "INSERT INTO agent_runs (agent, match_id, ok, findings, reason) VALUES (?,?,?,?,?)",
+            (result.agent, match_id, int(result.ok), result.stored_count, result.reason),
+        )
+        return 0
+
+    _write_with_retry(conn, write)
 
 
 def _store_findings(conn, match_id: int, result: AgentResult) -> int:
-    """Re-running an agent legitimately re-returns the same URLs, and
-    match_research is unique on (match_id, kind, source_url) - so refresh the
-    row rather than letting the duplicate abort the whole fixture."""
-    stored = 0
-    for f in result.findings:
-        conn.execute(
-            "INSERT INTO match_research (match_id, kind, title, content, source_provider, source_url) "
-            "VALUES (?,?,?,?,?,?) "
-            "ON CONFLICT(match_id, kind, source_url) DO UPDATE SET "
-            "title=excluded.title, content=excluded.content, "
-            "source_provider=excluded.source_provider, fetched_at=datetime('now')",
-            (match_id, f.kind, f.title, f.content, f.source_provider, f.source_url),
-        )
-        stored += 1
-    return stored
+    """Persist an agent's findings.
+
+    Re-running an agent legitimately re-returns the same URLs, and
+    match_research is unique on (match_id, kind, source_url), so this upserts
+    rather than letting a duplicate abort the whole fixture.
+    """
+    def write(c):
+        stored = 0
+        for f in result.findings:
+            c.execute(
+                "INSERT INTO match_research (match_id, kind, title, content, source_provider, source_url) "
+                "VALUES (?,?,?,?,?,?) "
+                "ON CONFLICT(match_id, kind, source_url) DO UPDATE SET "
+                "title=excluded.title, content=excluded.content, "
+                "source_provider=excluded.source_provider, fetched_at=datetime('now')",
+                (match_id, f.kind, f.title, f.content, f.source_provider, f.source_url),
+            )
+            stored += 1
+        return stored
+
+    return _write_with_retry(conn, write)
 
 
 def _squad_names(conn, home_team_id: int, away_team_id: int) -> list[str]:
@@ -145,8 +186,18 @@ def run_agents_for_match(conn, match_id: int, ttl_hours: int = 20) -> dict[str, 
     return results
 
 
-def run_agents_for_upcoming(hours_ahead: int = 72, max_fixtures: int = 15, ttl_hours: int = 20) -> dict:
+def run_agents_for_upcoming(hours_ahead: int = 72, max_fixtures: int = 40, ttl_hours: int = 20) -> dict:
     """Fixtures where we hold a squad come first, then closest kickoff.
+
+    `max_fixtures` was 15, sized when the real provider budgets were unknown -
+    every search and news provider carried `limits: []`, so usage_fraction()
+    could not throttle them and a conservative cap was the only protection.
+    Those ceilings have since been measured from live response headers
+    (currentsapi 1,000/day/key, newsdata_io 200/day/key, serpstack 100/MONTH
+    /key) and configured, so the tracker now enforces them directly. With
+    ~378 fixtures inside the 72-hour window, 40 per pass at four passes a day
+    is a meaningful share of them and still well inside the news budget, which
+    is the plentiful one.
 
     Ordering by kickoff alone spent the whole budget on whichever obscure
     fixture happened to be next - a Finnish third-tier game and two U19

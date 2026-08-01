@@ -311,7 +311,12 @@ providers:
     base_url: "https://api.exa.ai"
     auth: {type: header, name: "x-api-key", prefix: ""}
     capabilities: [web_search]
-    limits: []
+    limits:
+      # Exa exposes no quota headers, so this is a deliberately
+      # conservative guard rather than a measured ceiling - without ANY
+      # limit the tracker cannot throttle it at all, and an unknown
+      # budget is not the same as an unlimited one.
+      - {window: month, max_requests: 900}
     priority: 1
     status: active
     test_endpoint: "/search"
@@ -325,7 +330,9 @@ providers:
     base_url: "https://api.tavily.com"
     auth: {type: body, name: api_key}
     capabilities: [web_search]
-    limits: []
+    limits:
+      # Tavily exposes no quota headers either; same conservative guard.
+      - {window: month, max_requests: 900}
     priority: 2
     status: active
     test_endpoint: "/search"
@@ -365,8 +372,12 @@ providers:
     base_url: "http://api.serpstack.com"
     auth: {type: query, name: access_key}
     capabilities: [web_search]
-    limits: []
-    priority: 5
+    limits:
+      # Measured live: x-quota-limit: 100, x-quota-remaining: 100. That is
+      # 100 searches per MONTH per key - by far the tightest search budget
+      # we hold, so it is deliberately last in priority order.
+      - {window: month, max_requests: 100}
+    priority: 9
     status: active
     test_endpoint: "/search"
 
@@ -413,8 +424,12 @@ providers:
     base_url: "https://api.currentsapi.services/v1"
     auth: {type: query, name: apiKey}
     capabilities: [news]
-    limits: []
-    priority: 2
+    limits:
+      # Measured live: x-ratelimit-limit 1000 with a daily reset at
+      # 00:00 UTC, plus a 60/minute burst ceiling.
+      - {window: day, max_requests: 1000}
+      - {window: minute, max_requests: 60}
+    priority: 1
     status: active
     test_endpoint: "/latest-news?category=sports"
 
@@ -425,8 +440,12 @@ providers:
     base_url: "https://newsdata.io/api/1"
     auth: {type: query, name: apikey}
     capabilities: [news]
-    limits: []
-    priority: 3
+    limits:
+      # Measured live: x_api_limit_remaining 199 after one call (200/day),
+      # X-RateLimit-Limit 60 per minute.
+      - {window: day, max_requests: 200}
+      - {window: minute, max_requests: 60}
+    priority: 2
     status: active
     test_endpoint: "/latest?category=sports"
     notes: "Live-verified 2026-07-30: /latest returns {status, results[]}, 10 articles for both the category and query paths. Free tier rejects `category` combined with `q` (400), so the adapter sends `q` alone when searching."

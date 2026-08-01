@@ -31,13 +31,30 @@ NON_PLAYING_ROLE_RE = re.compile(r"coach|manager|physio|analyst|director|scout|s
 _TEAM_AFFIXES = {
     "fc", "afc", "cf", "sc", "sk", "if", "bk", "ac", "as", "ss", "ssc", "cd", "ud",
     "rc", "sv", "vfl", "vfb", "fk", "nk", "hk", "gk", "club", "de", "futbol", "football",
+    # German and central-European club prefixes. Without these, "1. FSV Mainz
+    # 05" could not match TheSportsDB's "Mainz" - a Bundesliga club it
+    # certainly holds - because every token had to survive into the core.
+    "fsv", "tsg", "tsv", "bsc", "msv", "ssv", "vfr", "spvgg", "kfc", "fsc",
 }
+# Deliberately NOT stripped: "Borussia", "Eintracht", "Sportfreunde" and the
+# like. They look like prefixes but are part of the distinguishing name, and
+# removing them would let genuinely different clubs collapse together. The
+# entries above are all generic club-type abbreviations that carry no
+# identifying information on their own.
 
 
 def _team_core(name: str) -> str:
     """Normalized club name with common affixes removed, for cross-provider
-    comparison only - never used to merge rows in the database."""
-    tokens = [t for t in normalize(name).split() if t and t not in _TEAM_AFFIXES]
+    comparison only - never used to merge rows in the database.
+
+    Purely numeric tokens are dropped too: German clubs routinely carry a
+    founding year or an ordinal ("1. FSV Mainz 05", "TSV 1860"), and providers
+    disagree about whether to include them.
+    """
+    tokens = [
+        t for t in normalize(name).split()
+        if t and t not in _TEAM_AFFIXES and not t.isdigit()
+    ]
     return " ".join(tokens)
 
 
@@ -177,19 +194,45 @@ def ingest_squad_for_team(conn, team_id: int, team_name: str) -> tuple[int, str]
     return 0, "none"
 
 
-def ingest_squads_for_upcoming_teams(hours_ahead: int = 48) -> dict:
+def ingest_squads_for_upcoming_teams(hours_ahead: int = 336, max_teams: int = 25) -> dict:
+    """Squads for teams with a fixture coming up, soonest first.
+
+    Was restricted to `l.tier <= 2` within 48 hours, which selected 12 teams
+    and left squads covering only 3% of fixtures inside the prediction window.
+    Since the goalscorer model cannot rate a player it has never seen, that
+    ceiling was also the ceiling on /goalscorers.
+
+    The tier gate is gone: tier is a coverage-priority signal for FIXTURE
+    ingestion, not a statement about whether a league's players matter. The
+    window now matches the 14-day prediction horizon.
+
+    Teams that already have players are skipped, so a run spends its budget on
+    genuinely new squads instead of re-fetching ones it already has -
+    previously every run re-processed the same 12 teams.
+
+    `max_teams` is sized against TheSportsDB's 100/hour ceiling: a new team
+    costs about two calls (one search to resolve the id, one for the roster),
+    so 25 leaves headroom for the job's other work. Set to 45 during testing
+    and the quota tracker correctly refused every call for the whole batch -
+    the run returned zero squads in 13 seconds without touching the network,
+    which is the guard behaving properly rather than a failure.
+    """
     conn = get_connection()
     results = {}
     try:
         teams = conn.execute(
             """
-            SELECT DISTINCT t.id, t.name FROM teams t
+            SELECT t.id, t.name, MIN(m.match_date) AS next_match
+            FROM teams t
             JOIN matches m ON m.home_team_id = t.id OR m.away_team_id = t.id
-            JOIN leagues l ON l.id = m.league_id
-            WHERE l.tier <= 2 AND m.status = 'SCHEDULED'
+            WHERE m.status = 'SCHEDULED'
               AND datetime(m.match_date) BETWEEN datetime('now') AND datetime('now', ?)
+              AND NOT EXISTS (SELECT 1 FROM players p WHERE p.team_id = t.id AND p.is_active = 1)
+            GROUP BY t.id
+            ORDER BY next_match ASC
+            LIMIT ?
             """,
-            (f"+{hours_ahead} hours",),
+            (f"+{hours_ahead} hours", max_teams),
         ).fetchall()
         for team in teams:
             try:
