@@ -252,29 +252,74 @@ def ingest_odds_api_io_odds() -> int:
     return count
 
 
+# Bzzoiro's own market vocabulary -> the labels the rest of this platform uses,
+# so its rows sit alongside the other providers' in config/odds_market_map.yaml
+# instead of forming a third dialect.
+_BZZOIRO_OUTCOME_LABELS = {"HOME": "1", "DRAW": "X", "AWAY": "2", "YES": "Yes", "NO": "No"}
+_BZZOIRO_MARKETS = ("1x2", "totals", "bothteamsscore")
+
+
 def ingest_bzzoiro_odds(limit: int = 200) -> int:
+    """Best available price per outcome, from Bzzoiro's /odds/best/ endpoint.
+
+    Kept as an ADDITIONAL odds source, never the only one. It is attractive -
+    no rate limit, 265,722 rows, and it resolves fixtures by event_id rather
+    than by name - but the provider is reportedly weighing whether to keep odds
+    at all, so nothing may depend on it. Each provider is ingested
+    independently, so if this one disappears the others carry on untouched and
+    coverage degrades rather than breaks.
+
+    Previously returned zero on every run: it looked for an "outcomes" list and
+    a "bookmaker" field, neither of which exists. The real shape, confirmed
+    live, is {event_id, home_team, away_team, market, best_odds: [{outcome,
+    outcome_name, decimal_odds, bookmaker_slug}]} - the same class of
+    guessed-field bug this provider's fixtures parser had.
+    """
     conn = get_connection()
     count = 0
     try:
-        r = call_specific("bzzoiro", "odds", limit=limit)
-        if not r.ok or not r.data:
-            return 0
-        rows = r.data if isinstance(r.data, list) else r.data.get("results", [])
-        for row in rows:
-            home = (row.get("home_team") or {}).get("name") if isinstance(row.get("home_team"), dict) else row.get("home_team")
-            away = (row.get("away_team") or {}).get("name") if isinstance(row.get("away_team"), dict) else row.get("away_team")
-            if not home or not away:
+        for market in _BZZOIRO_MARKETS:
+            r = call_specific("bzzoiro", "odds", market=market, limit=limit)
+            if not r.ok or not r.data:
                 continue
-            match_id = _find_match(conn, home, away)
-            if not match_id:
-                continue
-            for outcome in row.get("outcomes", []) or []:
-                _store_odds(
-                    conn, match_id, row.get("bookmaker", "bzzoiro"), row.get("market", "1x2"),
-                    outcome.get("name", ""), outcome.get("price", 0.0), "bzzoiro",
-                )
-                count += 1
-        conn.commit()
+            rows = r.data if isinstance(r.data, list) else r.data.get("results", [])
+            for row in rows:
+                # Match on the provider's own event id where we already hold a
+                # mapping - exact, and immune to the name-spelling differences
+                # that the fuzzy fallback has to cope with.
+                match_id = None
+                event_id = row.get("event_id")
+                if event_id is not None:
+                    mapped = conn.execute(
+                        "SELECT match_id FROM match_provider_map "
+                        "WHERE provider_name='bzzoiro' AND provider_match_id=?",
+                        (str(event_id),),
+                    ).fetchone()
+                    if mapped:
+                        match_id = mapped["match_id"]
+                if match_id is None:
+                    home, away = row.get("home_team"), row.get("away_team")
+                    if not home or not away:
+                        continue
+                    match_id = _find_match(conn, home, away, (row.get("event_date") or "")[:10] or None)
+                if not match_id:
+                    continue
+
+                for entry in row.get("best_odds") or []:
+                    price = entry.get("decimal_odds")
+                    if not price:
+                        continue
+                    selection = _BZZOIRO_OUTCOME_LABELS.get(entry.get("outcome"), entry.get("outcome") or "")
+                    line = entry.get("line")
+                    if line is not None:
+                        selection = f"{selection} {line}"
+                    _store_odds(
+                        conn, match_id,
+                        entry.get("bookmaker_name") or entry.get("bookmaker_slug") or "bzzoiro",
+                        row.get("market") or market, selection, float(price), "bzzoiro",
+                    )
+                    count += 1
+                conn.commit()  # per event, never across the next network call
     finally:
         conn.close()
     return count
