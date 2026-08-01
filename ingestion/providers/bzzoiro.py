@@ -6,12 +6,18 @@ from ingestion.providers.base import BaseProviderAdapter
 class BzzoiroAdapter(BaseProviderAdapter):
     provider_name = "bzzoiro"
 
-    def fetch_fixtures(self, status: str = "notstarted", date_from: str | None = None, date_to: str | None = None, limit: int = 200, **_):
+    def fetch_fixtures(self, status: str = "notstarted", date_from: str | None = None,
+                        date_to: str | None = None, limit: int = 200, offset: int | None = None, **_):
         params = {"status": status, "limit": limit}
         if date_from:
             params["date_from"] = date_from
         if date_to:
             params["date_to"] = date_to
+        # Offset paging is what makes the historical backfill resumable - it
+        # walks ~345 pages of finished events and must continue rather than
+        # restart on each scheduler cycle.
+        if offset:
+            params["offset"] = offset
         data = self._request("GET", "/api/v2/events/", params=params)
         if data is None:
             return []

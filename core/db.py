@@ -344,6 +344,15 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     ran_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Small key/value scratchpad for resumable ingestion. The history backfill
+-- walks ~345 pages of provider results and must pick up where it stopped
+-- rather than re-fetching from the start on every scheduler cycle.
+CREATE TABLE IF NOT EXISTS ingest_state (
+    key TEXT PRIMARY KEY,
+    value TEXT,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 CREATE TABLE IF NOT EXISTS model_registry (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     market TEXT NOT NULL,

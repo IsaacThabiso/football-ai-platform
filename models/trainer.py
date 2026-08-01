@@ -23,6 +23,13 @@ from models.market_registry import registry
 # not to micro-tune.
 MAX_CALIBRATION_ERROR = 0.10
 
+# Minimum ROC AUC before a model may be deployed. 0.5 is a coin flip, so this
+# is only slightly above "no skill" - deliberately permissive, because its job
+# is to catch models that are useless or actively inverted, not to enforce a
+# quality bar the current data cannot meet. Measured today, four active models
+# sat below 0.5, meaning their ranking was worse than random.
+MIN_ROC_AUC = 0.52
+
 
 def _finished_matches(conn: sqlite3.Connection, requires_corners: bool) -> list:
     if requires_corners:
@@ -80,6 +87,17 @@ def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dic
     if calib_err is not None and calib_err > MAX_CALIBRATION_ERROR:
         should_deploy = False
         block_reason = f"calibration_error {calib_err:.3f} exceeds {MAX_CALIBRATION_ERROR}"
+
+    # Discrimination gate. Calibration and Brier both reward a model that simply
+    # predicts the base rate for every match - it is "right on average" and its
+    # squared error is low - but such a model cannot tell one fixture from
+    # another and is worthless on a per-match page. Nothing checked this, which
+    # is how four models with AUC BELOW 0.5 (corners_125 at 0.463, team_7plus at
+    # 0.472) reached production and were shown as confident percentages.
+    auc = metrics.get("roc_auc")
+    if should_deploy and auc is not None and auc < MIN_ROC_AUC:
+        should_deploy = False
+        block_reason = f"roc_auc {auc:.3f} below {MIN_ROC_AUC} - cannot discriminate between matches"
 
     existing = conn.execute(
         "SELECT brier_score FROM model_registry WHERE market=? AND is_active=1 ORDER BY trained_at DESC LIMIT 1",

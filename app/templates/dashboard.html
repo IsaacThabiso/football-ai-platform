@@ -3,6 +3,17 @@
 {% block content %}
 <h1>Dashboard</h1>
 
+{% if n_thin %}
+<p class="muted" style="font-size:0.85rem;">
+    {{ n_thin }} of {{ rows|length }} fixtures shown are marked
+    <span class="badge warn" style="font-size:0.7rem;">thin history</span> &mdash; fewer than
+    {{ thin_history }} prior matches for one side. Every percentage here comes from averages over a
+    team's past results, so with almost no past results the numbers fall back towards the league
+    average and say little about that particular match. They are shown rather than hidden, but
+    should not be read with the same confidence as the rest.
+</p>
+{% endif %}
+
 <div class="tabs">
     {% for cat in categories %}
     <a href="{{ url_for('dashboard.dashboard', category=cat, league=active_league) }}"
@@ -38,7 +49,15 @@ output for an event with essentially no precedent in real football, not a broken
         <tr>
             <td>{{ row.match.match_date[:16] }}</td>
             <td class="muted">{{ row.match.league_name or 'Unknown' }}</td>
-            <td>{{ row.match.home_name }} vs {{ row.match.away_name }}</td>
+            <td>
+                {{ row.match.home_name }} vs {{ row.match.away_name }}
+                {% if row.history.min < thin_history %}
+                <span class="badge warn" style="font-size:0.7rem;"
+                      title="Form features are averages over past results. With only {{ row.history.min }} prior match{{ '' if row.history.min == 1 else 'es' }} for one side, these percentages sit close to the league average and say little about this specific fixture.">
+                    thin history: {{ row.history.min }}
+                </span>
+                {% endif %}
+            </td>
             {% for m in markets %}
             <td>
                 {% if m.name in row.predictions %}
