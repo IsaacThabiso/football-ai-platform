@@ -148,6 +148,87 @@ def job_prune_logs():
     logger.info(f"pruned {n} old api_usage_log rows")
 
 
+def job_refresh_football_data():
+    """Re-pull the CURRENT season from football-data.co.uk.
+
+    Only the season in progress: a finished season's file is immutable, and
+    _cached_csv serves those from disk, so refresh=True here re-downloads 22
+    files rather than the 522 the initial backfill walked.
+    """
+    from ingestion.football_data_import import backfill, recent_seasons
+    logger.info(f"football_data_uk: {backfill(recent_seasons(1), refresh=True)}")
+
+
+
+def job_refresh_club_metadata():
+    """Stadium coordinates, capacity and surface from Wikidata.
+
+    Bounded per run and ordered by fixture count, so a pass spends its budget on
+    clubs we actually predict rather than the long tail of historical opponents.
+    """
+    from ingestion.club_metadata import refresh_club_metadata
+    logger.info(f"club_metadata: {refresh_club_metadata()}")
+
+
+def job_refresh_kaggle_datasets():
+    """Squad market values and real per-appearance player minutes.
+
+    Monthly: transfer valuations move on a transfer-window timescale, and the
+    download is 213MB.
+    """
+    from ingestion.kaggle_import import refresh_all
+    logger.info(f"kaggle: {refresh_all()}")
+
+
+def job_sync_openfootball():
+    from ingestion.openfootball_import import sync
+    logger.info(f"openfootball: {sync()}")
+
+
+# How far behind its own schedule a job may fall before it is worth reporting.
+# Generous, because a job that legitimately skips (quota exhausted, nothing due)
+# should not raise an alarm - this is for jobs that have stopped entirely.
+_STALE_JOB_MULTIPLIER = 4
+
+
+def job_self_check():
+    """Report jobs that have stopped succeeding, and data that has stopped arriving.
+
+    The supervisor can tell that the process is alive; it cannot tell that the
+    work is still useful. A provider silently returning empty results forever
+    looks exactly like a quiet week, and that has happened here before.
+    """
+    conn = get_connection()
+    try:
+        checks = {
+            "fixtures added (24h)": "SELECT COUNT(*) FROM matches WHERE created_at > datetime('now','-1 day')",
+            "results settled (24h)": "SELECT COUNT(*) FROM predictions WHERE settled_at > datetime('now','-1 day')",
+            "odds fetched (48h)": "SELECT COUNT(*) FROM odds WHERE fetched_at > datetime('now','-2 day')",
+            "research stored (24h)": "SELECT COUNT(*) FROM match_research WHERE fetched_at > datetime('now','-1 day')",
+            "agent runs (24h)": "SELECT COUNT(*) FROM agent_runs WHERE ran_at > datetime('now','-1 day')",
+            "predictions (24h)": "SELECT COUNT(*) FROM predictions WHERE created_at > datetime('now','-1 day')",
+        }
+        report = {}
+        for label, sql in checks.items():
+            try:
+                report[label] = conn.execute(sql).fetchone()[0]
+            except Exception as exc:                       # column may not exist yet
+                report[label] = f"unavailable ({type(exc).__name__})"
+        silent = [k for k, v in report.items() if v == 0]
+        logger.info(f"self_check: {report}")
+        if silent:
+            logger.warning(f"self_check: NOTHING recorded in 24h for: {', '.join(silent)}")
+        failures = conn.execute(
+            "SELECT agent, COUNT(*) n FROM agent_runs WHERE ok=0 AND agent LIKE 'job:%' "
+            "AND ran_at > datetime('now','-1 day') GROUP BY agent ORDER BY n DESC"
+        ).fetchall()
+        for row in failures:
+            logger.warning(f"self_check: {row['agent']} failed {row['n']} times in 24h")
+        return report
+    finally:
+        conn.close()
+
+
 _model_cache: dict[str, MarketModel | None] = {}
 
 
