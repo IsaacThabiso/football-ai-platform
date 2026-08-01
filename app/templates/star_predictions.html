@@ -104,6 +104,24 @@ search and news APIs. Percentages come from the platform's own calibrated models
     </div>
     {% endif %}
 
+    {% if result.market %}
+    <div class="card">
+        <h3 style="margin-top:0; color:var(--accent);">What the bookmakers think</h3>
+        <table>
+            <thead><tr><th>Market</th><th>Model vs book</th></tr></thead>
+            <tbody>
+                {% for m in result.market %}
+                <tr><td>{{ m.title }}</td><td class="muted" style="font-size:0.82rem;">{{ m.content }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        <p class="muted" style="font-size:0.8rem;">Bookmaker figures are de-vigged &mdash; the house margin is
+        removed by normalising each full market back to 100%, so they are comparable with the model's numbers
+        rather than biased against them. Steam and line movement are not shown: those need repeated intra-day
+        snapshots and odds are collected once a day.</p>
+    </div>
+    {% endif %}
+
     <div class="card">
         <h3 style="margin-top:0; color:var(--accent);">Retrieved team news</h3>
         {% if result.research %}
@@ -111,6 +129,8 @@ search and news APIs. Percentages come from the platform's own calibrated models
             {% for r in result.research %}
             <li style="margin-bottom:0.5rem;">
                 <span class="badge novelty">{{ r.kind }}</span>
+                {% if r.confidence %}<span class="badge {{ 'good' if r.confidence >= 0.3 else 'warn' }}"
+                    title="Scored on source reliability, recency and relevance to this fixture">{{ '%.2f'|format(r.confidence) }}</span>{% endif %}
                 {% if r.source_url %}<a href="{{ r.source_url }}" rel="noopener noreferrer" target="_blank">{{ r.title or r.source_url }}</a>
                 {% else %}{{ r.title }}{% endif %}
                 <span class="muted" style="font-size:0.78rem;">via {{ r.source_provider }}</span>

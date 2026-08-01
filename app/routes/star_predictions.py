@@ -89,12 +89,44 @@ def _date_key(match_date: str | None) -> int:
 
 
 def _research_for(conn, match_id: int) -> list[dict]:
-    rows = conn.execute(
-        "SELECT kind, title, content, source_provider, source_url FROM match_research "
-        "WHERE match_id=? ORDER BY fetched_at DESC LIMIT ?",
-        (match_id, RESEARCH_SNIPPETS_IN_PROMPT),
-    ).fetchall()
-    return [dict(r) for r in rows]
+    """Best available team news and lineup reporting for this fixture.
+
+    Selected per kind with its own quota, and ranked by the confidence the news
+    agent computed rather than by recency. Taking the six most recent rows
+    regardless of kind - as this did - had two problems: lineup findings were
+    crowded out entirely whenever news happened to be written later, and a
+    low-confidence aggregator snippet could displace a club's own injury
+    announcement simply by arriving after it.
+
+    `odds_intel` is deliberately excluded here. Those rows are computed market
+    figures, not reporting, and they belong in their own section of the prompt -
+    left in this list they would consume slots meant for team news.
+    """
+    rows = []
+    for kind, limit in (("news_intel", 4), ("lineup", 2), ("team_news", 1), ("player_ratings", 1)):
+        rows += [dict(r) for r in conn.execute(
+            "SELECT kind, title, content, source_provider, source_url, confidence "
+            "FROM match_research WHERE match_id=? AND kind=? "
+            # NULLs last: older rows predate the confidence column and shouldn't
+            # outrank a scored one.
+            "ORDER BY confidence IS NULL, confidence DESC, fetched_at DESC LIMIT ?",
+            (match_id, kind, limit),
+        )]
+    return rows[:RESEARCH_SNIPPETS_IN_PROMPT]
+
+
+def _market_context_for(conn, match_id: int) -> list[dict]:
+    """What the bookmakers think, from the odds agent's stored assessments.
+
+    Worth giving the analyst: a large disagreement between our model and a
+    market carrying 100+ books is a genuine talking point, and the LLM can
+    reason about WHY without ever being asked to produce a number itself.
+    """
+    return [dict(r) for r in conn.execute(
+        "SELECT title, content FROM match_research WHERE match_id=? AND kind='odds_intel' "
+        "ORDER BY fetched_at DESC LIMIT 4",
+        (match_id,),
+    )]
 
 
 def _format_form(form: list[dict]) -> str:
@@ -114,7 +146,7 @@ def _format_table(row: dict | None) -> str:
     )
 
 
-def _build_prompt(match, probs: dict, home_form, away_form, home_tbl, away_tbl, research) -> str:
+def _build_prompt(match, probs: dict, home_form, away_form, home_tbl, away_tbl, research, market=None) -> str:
     lines = [
         f"Analyse this upcoming football match: {match['home_name']} vs {match['away_name']}"
         f"{' in ' + match['league_name'] if match['league_name'] else ''}, kicking off {match['match_date'][:16]}.",
@@ -138,6 +170,11 @@ def _build_prompt(match, probs: dict, home_form, away_form, home_tbl, away_tbl, 
         f"LEAGUE TABLE - {match['away_name']}: {_format_table(away_tbl)}",
     ]
 
+    if market:
+        lines += ["", "WHAT THE BOOKMAKERS THINK (de-vigged consensus across many books):"]
+        for m in market:
+            lines.append(f"  - {m.get('title') or ''}: {' '.join((m.get('content') or '').split())}")
+
     if research:
         lines += ["", "RETRIEVED TEAM NEWS AND PREVIEW COVERAGE:"]
         for r in research:
@@ -150,6 +187,8 @@ def _build_prompt(match, probs: dict, home_form, away_form, home_tbl, away_tbl, 
         "1. Your verdict on the likely outcome and roughly how the goals go.",
         "2. The two or three factors that most drive it, citing the form, table or team news above.",
         "3. Anything in the team news that could change the picture.",
+        "4. If our model and the bookmakers disagree notably, say which side you find more "
+        "convincing and why - reasoning about the disagreement, not restating the numbers.",
         "",
         "Rules: do NOT state any probability or percentage of your own - the model's numbers above are "
         "the only ones shown to the user. Do not invent injuries, scores or table positions that are "
@@ -196,9 +235,12 @@ def star_predictions():
                 home_tbl = league_table_position(conn, match["home_team_id"], match["league_id"])
                 away_tbl = league_table_position(conn, match["away_team_id"], match["league_id"])
                 research = _research_for(conn, match["id"])
+                market = _market_context_for(conn, match["id"])
                 scorers = predict_match_goalscorers(conn, match["id"], top_n=3)
 
-                prompt = _build_prompt(match, probs, home_form, away_form, home_tbl, away_tbl, research)
+                prompt = _build_prompt(
+                    match, probs, home_form, away_form, home_tbl, away_tbl, research, market
+                )
                 llm = orchestrator_call("llm_narrative", prompt=prompt, max_tokens=400)
 
                 result = {
@@ -210,7 +252,7 @@ def star_predictions():
                     "narrative_provider": llm.provider if llm.ok else None,
                     "home_form": home_form, "away_form": away_form,
                     "home_table": home_tbl, "away_table": away_tbl,
-                    "research": research,
+                    "research": research, "market": market,
                 }
             else:
                 result = {"error": "No upcoming match found matching that query."}

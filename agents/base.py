@@ -28,12 +28,18 @@ from typing import Any
 
 @dataclass
 class Finding:
-    """One attributable piece of retrieved information."""
+    """One attributable piece of retrieved information.
+
+    `confidence` is stored as its own column rather than being formatted into
+    `content`, so consumers can rank and filter on it in SQL instead of parsing
+    it back out of prose.
+    """
     kind: str
     title: str
     content: str
     source_provider: str | None = None
     source_url: str | None = None
+    confidence: float | None = None
 
 
 @dataclass

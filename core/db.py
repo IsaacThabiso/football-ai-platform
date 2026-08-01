@@ -425,6 +425,10 @@ def _migrate_additive_columns(conn: sqlite3.Connection) -> None:
     if "calibration_error" not in existing:
         conn.execute("ALTER TABLE model_registry ADD COLUMN calibration_error REAL")
 
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(match_research)")}
+    if "confidence" not in existing:
+        conn.execute("ALTER TABLE match_research ADD COLUMN confidence REAL")
+
 
 def init_db(db_path: Path = DB_PATH) -> None:
     conn = get_connection(db_path)

@@ -202,15 +202,14 @@ class NewsAgent(Agent):
             findings.append(Finding(
                 kind=self.name,
                 title=(article.get("title") or "")[:300],
-                # Scores ride with the text so star_predictions can prefer the
-                # best evidence when it builds a prompt, without re-deriving them.
-                content=(
-                    f"[confidence={scores['confidence']} source={scores['source_tier']} "
-                    f"recency={scores['recency']} relevance={scores['relevance']}] "
-                    f"{article.get('content') or ''}"
-                )[:1200],
+                # Source tier stays in the text because it is context a reader
+                # (and the analyst LLM) benefits from seeing. The numeric score
+                # goes in its own column so ranking happens in SQL rather than
+                # by parsing it back out of prose.
+                content=f"[source: {scores['source_tier']}] {article.get('content') or ''}"[:1200],
                 source_provider=article.get("provider"),
                 source_url=url,
+                confidence=scores["confidence"],
             ))
 
         if not findings:

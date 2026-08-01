@@ -94,12 +94,14 @@ def _store_findings(conn, match_id: int, result: AgentResult) -> int:
         stored = 0
         for f in result.findings:
             c.execute(
-                "INSERT INTO match_research (match_id, kind, title, content, source_provider, source_url) "
-                "VALUES (?,?,?,?,?,?) "
+                "INSERT INTO match_research "
+                "(match_id, kind, title, content, source_provider, source_url, confidence) "
+                "VALUES (?,?,?,?,?,?,?) "
                 "ON CONFLICT(match_id, kind, source_url) DO UPDATE SET "
                 "title=excluded.title, content=excluded.content, "
-                "source_provider=excluded.source_provider, fetched_at=datetime('now')",
-                (match_id, f.kind, f.title, f.content, f.source_provider, f.source_url),
+                "source_provider=excluded.source_provider, confidence=excluded.confidence, "
+                "fetched_at=datetime('now')",
+                (match_id, f.kind, f.title, f.content, f.source_provider, f.source_url, f.confidence),
             )
             stored += 1
         return stored
