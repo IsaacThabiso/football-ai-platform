@@ -72,6 +72,10 @@ class NewsAgent(Agent):
     name = "news_intel"
     description = "Pre-match reporting, scored by source reliability, recency and relevance."
     requires_capabilities = ("web_search",)
+    # Class attribute rather than only a module constant, so a subclass on a
+    # different retrieval path (agents/rss_agent.py) inherits the calibrated
+    # value instead of declaring a second one that can drift.
+    min_confidence = MIN_CONFIDENCE_TO_STORE
 
     def __init__(self):
         self._hosts, self._default_tier, self._default_weight = _load_sources()
@@ -196,7 +200,7 @@ class NewsAgent(Agent):
             if url:
                 seen.add(url)
             scores = self.score_article(article, (home, away), players)
-            if scores["confidence"] < MIN_CONFIDENCE_TO_STORE:
+            if scores["confidence"] < self.min_confidence:
                 dropped += 1
                 continue
             findings.append(Finding(
@@ -215,7 +219,7 @@ class NewsAgent(Agent):
         if not findings:
             return AgentResult(
                 agent=self.name, ok=False,
-                reason=f"all {dropped} articles scored below {MIN_CONFIDENCE_TO_STORE} confidence",
+                reason=f"all {dropped} articles scored below {self.min_confidence} confidence",
             )
 
         best = max(findings, key=lambda f: f.content)

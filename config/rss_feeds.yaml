@@ -1,0 +1,49 @@
+# RSS feeds for the news agent.
+#
+# Why these matter: every other news path here spends metered quota (exa,
+# tavily, serpstack, gnews, newsapi, currentsapi, newsdata_io all have daily
+# caps, and news retrieval is what exhausts them first). RSS is keyless and
+# unmetered, so it raises the floor on team-news coverage without touching a
+# single key - which is what makes it worth having even though its recall per
+# fixture is lower than a targeted search.
+#
+# Reliability is NOT re-declared here. Each item's host is scored against the
+# tiers already in config/news_sources.yaml, so a club's own feed outranks an
+# aggregator by the same rule a search result does, and there is exactly one
+# place to edit when a source's standing changes.
+
+# Every entry below was fetched and parsed successfully on 2026-08-01. Feeds are
+# listed only after returning real items - an RSS url that 404s or serves a
+# malformed body is indistinguishable from a quiet news day once it is inside a
+# scheduled job, which is exactly the kind of silent gap this platform has been
+# bitten by before.
+feeds:
+  # Broad national coverage. High volume, so these supply most of the corpus.
+  - {name: "BBC Sport Football", url: "https://feeds.bbci.co.uk/sport/football/rss.xml", scope: global}
+  - {name: "Sky Sports Football", url: "https://www.skysports.com/rss/12040", scope: global}
+  - {name: "ESPN Soccer", url: "https://www.espn.com/espn/rss/soccer/news", scope: global}
+  - {name: "Guardian Football", url: "https://www.theguardian.com/football/rss", scope: global}
+  - {name: "FourFourTwo", url: "https://www.fourfourtwo.com/feeds/all", scope: global}
+
+  # Competition feed - narrower, and correspondingly more likely to concern a
+  # fixture we actually hold.
+  - {name: "Bundesliga", url: "https://www.bundesliga.com/en/bundesliga/news/rss", scope: league}
+
+# Tested on 2026-08-01 and NOT included, so they do not get re-added on the
+# assumption that an obvious url must work:
+#   uefa.com/rssfeed/news/rss.xml               200 but malformed XML
+#   uefa.com/rssfeed/uefachampionsleague/...    200 but no items
+#   premierleague.com/news/rss                  404
+#   goal.com/feeds/en/news                      404
+#   football365.com/feed                        404
+#   independent.co.uk/sport/football/rss        405
+#   telegraph.co.uk/football/rss.xml            403 (blocks non-browser agents)
+
+# An item older than this is not team news any more - by kickoff it describes a
+# squad that has already changed. Matches the two-day half-life the news agent
+# applies, cut off where the score would be negligible anyway.
+MAX_ITEM_AGE_DAYS: 7
+
+# Per feed, per run. These are firehoses; the agent filters by relevance to a
+# fixture afterwards, and pulling more only means scoring more noise.
+MAX_ITEMS_PER_FEED: 60
