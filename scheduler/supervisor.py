@@ -57,13 +57,21 @@ BACKOFF_MAX_SECONDS = 300
 
 POLL_SECONDS = 30
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s supervisor: %(message)s",
-    handlers=[logging.FileHandler(ROOT / "supervisor.log", encoding="utf-8"),
-              logging.StreamHandler()],
-)
+# Handlers are attached to THIS logger rather than through logging.basicConfig.
+# basicConfig does nothing when the root logger already has handlers, and
+# importing scheduler_app above runs its own basicConfig first - so the
+# supervisor's call was a silent no-op and supervisor.log stayed empty at 0
+# bytes while it was restarting processes perfectly well. Its diagnostics were
+# being discarded precisely when someone would need them: after a crash.
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+logger.propagate = False
+if not logger.handlers:
+    _formatter = logging.Formatter("%(asctime)s %(levelname)s supervisor: %(message)s")
+    for _handler in (logging.FileHandler(ROOT / "supervisor.log", encoding="utf-8"),
+                     logging.StreamHandler()):
+        _handler.setFormatter(_formatter)
+        logger.addHandler(_handler)
 
 
 def _already_running() -> bool:

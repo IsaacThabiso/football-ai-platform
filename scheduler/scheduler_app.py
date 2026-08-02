@@ -141,6 +141,11 @@ def build_scheduler() -> BackgroundScheduler:
     # Daily, after settlement has had a full cycle to score yesterday's matches.
     scheduler.add_job(jobs.job_audit_models, CronTrigger(hour=7, minute=15),
                       id="audit_models", **common)
+    # Every 6 hours. The plain date sweep runs every 15 minutes and covers most
+    # of this; the gap-driven pass is for leagues that sweep never reaches, so
+    # it needs to be regular but not frequent.
+    scheduler.add_job(jobs.job_discover_fixtures, IntervalTrigger(hours=6),
+                      id="discover_fixtures", **common)
     return scheduler
 
 

@@ -217,7 +217,14 @@ def _try_fixtures_fallback(conn, results: dict, day_iso: str) -> None:
     results[r.provider] = results.get(r.provider, 0) + _ingest_normalized(conn, normalizer(r.data), r.provider)
 
 
-def ingest_tier1_tier2_fixtures(days_ahead: int = 6) -> dict:
+# Must not be shorter than scheduler.jobs.PREDICTION_LOOKAHEAD_DAYS. It was 6
+# against a 14-day prediction window, so the back half of that window could not
+# contain fixtures no matter which provider was asked - measured on 2026-08-02,
+# only 31 of 83 recently-active leagues had any upcoming fixture at all.
+DEFAULT_DAYS_AHEAD = 14
+
+
+def ingest_tier1_tier2_fixtures(days_ahead: int = DEFAULT_DAYS_AHEAD) -> dict:
     """Date-scoped fixture discovery across every league a provider knows about.
 
     These providers deliberately cover different, complementary slices of the

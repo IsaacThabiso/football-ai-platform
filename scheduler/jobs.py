@@ -180,6 +180,19 @@ def job_refresh_kaggle_datasets():
     logger.info(f"kaggle: {refresh_all()}")
 
 
+def job_discover_fixtures():
+    """Find leagues we are blind to and go and get their fixtures.
+
+    The date sweep in job_ingest_tier1_tier2_fixtures asks "what is on this
+    day"; this asks "which leagues are we missing entirely", which is a
+    different question and the one that exposed 60 active leagues with no
+    upcoming fixture at all. Reports what it could NOT fix, and why.
+    """
+    from agents.fixture_discovery import discover
+    result = discover()
+    logger.info(f"fixture_discovery: coverage {result['coverage_before']} -> {result['coverage_after']}")
+
+
 def job_audit_models():
     """Whether each LIVE model is still as good as it was when trained.
 
