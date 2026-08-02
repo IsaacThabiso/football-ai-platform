@@ -62,9 +62,33 @@ def job_ingest_corners():
 
 
 def job_ingest_odds():
+    """The providers we can afford to poll often.
+
+    Split from the metered ones deliberately. Bzzoiro states no rate limit and
+    odds_api_io allows 500/day across 4 keys - 2,000 - and was measured at 0%
+    used. Coupling those to oddsapi_io's 250/month forced everything down to the
+    slowest provider's cadence, which is how odds ended up 36 hours stale on a
+    14-day prediction window.
+
+    Odds coverage matters more than it looks: the market-implied feature is the
+    single strongest input the models have (+0.062 AUC on home_win, against
+    +0.012 from ingesting 4.8x more match history), and it contributes exactly
+    nothing on a fixture with no price.
+    """
     logger.info(
-        f"odds: the_odds_api={ingest_the_odds_api()}, bzzoiro={ingest_bzzoiro_odds()}, "
-        f"oddsapi_io={ingest_oddsapi_io_odds()}, odds_api_io={ingest_odds_api_io_odds()}"
+        f"odds (frequent): bzzoiro={ingest_bzzoiro_odds()}, odds_api_io={ingest_odds_api_io_odds()}"
+    )
+
+
+def job_ingest_odds_metered():
+    """The quota-constrained providers, once a day.
+
+    oddsapi_io is 250/month per key and already a quarter spent; the_odds_api is
+    500/month. Neither can sustain a 6-hourly cadence, and pushing them there
+    would exhaust the month in under a week.
+    """
+    logger.info(
+        f"odds (metered): oddsapi_io={ingest_oddsapi_io_odds()}, the_odds_api={ingest_the_odds_api()}"
     )
 
 

@@ -9,12 +9,41 @@ from datetime import date, timedelta
 
 from core.db import get_connection
 from core.orchestrator import call_specific
-from ingestion.common import normalize
+from ingestion.common import _qualifiers, normalize
+# The conservative name matcher built and tested for football-data.co.uk. Odds
+# feeds use the same broadcast short forms, and its guards - every distinctive
+# word accounted for, ties refused - are exactly what stops a fixture being
+# given another game's prices.
+from ingestion.football_data_import import _config as _fduk_config
+from ingestion.football_data_import import _pair_match, _tokens
 
 logger = logging.getLogger(__name__)
 
+# Must cover scheduler.jobs.PREDICTION_LOOKAHEAD_DAYS. Was 3 against a 14-day
+# prediction window, so most fixtures we predict could never be priced.
+ODDS_HORIZON_DAYS = 14
+
 
 def _find_match(conn, home_name: str, away_name: str, near_date: str | None = None):
+    """Our fixture id for a provider's event, or None.
+
+    Exact normalized equality on BOTH names was the only test here, and it is
+    the reason odds coverage sat at 13% of the prediction window while
+    odds_api_io's 2,000-calls-a-day budget went 0% used. The quota was never the
+    constraint - the provider returns its events happily, and we then discarded
+    most of them because "Man Utd" is not the string "Manchester United".
+
+    Exact matching measured 55% on football-data.co.uk's names, and odds feeds
+    use the same broadcast short forms. So the fallback reuses the matcher built
+    and tested for that source, with its guards intact: every distinctive word
+    must be accounted for (so "Club Brugge" cannot take Cercle Brugge's prices),
+    qualifiers must agree, and a tie is refused.
+
+    Refusing is important here in a way it is not elsewhere. Attaching another
+    game's prices to a fixture does not merely lose information - it produces
+    confident, specific, wrong odds, and /value-bets would then recommend a bet
+    computed from a different match.
+    """
     home_n, away_n = normalize(home_name), normalize(away_name)
     query = (
         "SELECT m.id, m.match_date, ht.name AS home_name, at.name AS away_name FROM matches m "
@@ -26,10 +55,49 @@ def _find_match(conn, home_name: str, away_name: str, near_date: str | None = No
         query += "AND date(m.match_date) BETWEEN date(?, '-1 day') AND date(?, '+1 day') "
         params += [near_date, near_date]
     rows = conn.execute(query, params).fetchall()
+
     for row in rows:
         if normalize(row["home_name"]) == home_n and normalize(row["away_name"]) == away_n:
             return row["id"]
-    return None
+
+    return _fuzzy_find_match(rows, home_name, away_name)
+
+
+def _fuzzy_find_match(rows, home_name: str, away_name: str):
+    """Best fixture whose BOTH sides account for the provider's names, if unique."""
+    cfg = _fduk_config()
+    noise = frozenset(cfg.get("noise_tokens") or [])
+    aliases = cfg.get("token_aliases") or {}
+
+    home_tokens = _tokens(home_name, noise, aliases)
+    away_tokens = _tokens(away_name, noise, aliases)
+    if not home_tokens or not away_tokens:
+        return None
+    home_quals, away_quals = _qualifiers(normalize(home_name)), _qualifiers(normalize(away_name))
+
+    scored = []
+    for row in rows:
+        if _qualifiers(normalize(row["home_name"])) != home_quals:
+            continue
+        if _qualifiers(normalize(row["away_name"])) != away_quals:
+            continue
+        home_score, home_missing = _pair_match(home_tokens, _tokens(row["home_name"], noise, aliases))
+        away_score, away_missing = _pair_match(away_tokens, _tokens(row["away_name"], noise, aliases))
+        # BOTH sides must be fully accounted for. One good match and one loose
+        # one is how a fixture between similarly-named clubs gets the wrong
+        # prices attached.
+        if home_missing or away_missing or not home_score or not away_score:
+            continue
+        scored.append((home_score + away_score, row["id"]))
+
+    if not scored:
+        return None
+    scored.sort(reverse=True)
+    if len(scored) > 1 and scored[0][0] == scored[1][0]:
+        logger.info("odds: %r vs %r matches %d fixtures equally well - refusing to guess",
+                    home_name, away_name, len(scored))
+        return None
+    return scored[0][1]
 
 
 def _store_odds(conn, match_id: int, bookmaker: str, market: str, selection: str, odds_value: float, provider_name: str):
@@ -164,7 +232,7 @@ def _oddsapi_io_market_label(meta: dict) -> str:
     return f"{market_type}_{period}"
 
 
-def ingest_oddsapi_io_odds(days_ahead: int = 3) -> int:
+def ingest_oddsapi_io_odds(days_ahead: int = ODDS_HORIZON_DAYS) -> int:
     conn = get_connection()
     count = 0
     try:

@@ -89,7 +89,13 @@ def build_scheduler() -> BackgroundScheduler:
     # getting rate-limited on nearly every call at that cadence (confirmed live
     # in scheduler2.log: dozens of consecutive key-rotation lines per cycle),
     # burning through both the primary and fallback key's quota every day.
-    scheduler.add_job(jobs.job_ingest_odds, CronTrigger(hour=2, minute=0), id="ingest_odds", **common)
+    # Every 6 hours for the unmetered/underused providers. The previous single
+    # daily run was set when all four shared one job and the tightest quota
+    # dictated the pace; measured live, odds were 36 hours stale while
+    # odds_api_io's 2,000/day budget sat at 0%.
+    scheduler.add_job(jobs.job_ingest_odds, IntervalTrigger(hours=6), id="ingest_odds", **common)
+    scheduler.add_job(jobs.job_ingest_odds_metered, CronTrigger(hour=2, minute=0),
+                      id="ingest_odds_metered", **common)
     # Every 6 hours rather than continuously: team news genuinely changes
     # through the week (injuries, suspensions, lineup leaks), but each run
     # spends real search/news quota, and research_ingestion skips fixtures
