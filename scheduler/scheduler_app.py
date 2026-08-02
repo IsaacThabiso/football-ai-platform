@@ -138,6 +138,9 @@ def build_scheduler() -> BackgroundScheduler:
                       id="kaggle_datasets", **common)
     scheduler.add_job(jobs.job_sync_openfootball, CronTrigger(day_of_week="wed", hour=6),
                       id="openfootball", **common)
+    # Daily, after settlement has had a full cycle to score yesterday's matches.
+    scheduler.add_job(jobs.job_audit_models, CronTrigger(hour=7, minute=15),
+                      id="audit_models", **common)
     return scheduler
 
 

@@ -180,6 +180,19 @@ def job_refresh_kaggle_datasets():
     logger.info(f"kaggle: {refresh_all()}")
 
 
+def job_audit_models():
+    """Whether each LIVE model is still as good as it was when trained.
+
+    job_self_check catches data that stopped arriving; this catches a model that
+    kept producing confident numbers after it stopped being right, which is the
+    quieter of the two failures. Reads settled predictions only - no quota.
+    """
+    from agents.model_auditor import audit
+    report = audit()
+    logger.info(f"model_auditor: {len(report['markets'])} markets, "
+                f"degraded={report['degraded'] or 'none'}")
+
+
 def job_sync_openfootball():
     from ingestion.openfootball_import import sync
     logger.info(f"openfootball: {sync()}")

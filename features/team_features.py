@@ -12,6 +12,8 @@ import sqlite3
 import statistics
 from datetime import datetime
 
+from models import odds_math
+
 
 def _get_team_matches(conn: sqlite3.Connection, team_id: int, before_date: str, limit: int = 10) -> list:
     # UNION ALL of two single-column-indexed lookups instead of an OR across
@@ -94,6 +96,53 @@ def _team_stat_rates(conn: sqlite3.Connection, team_id: int, recent_matches: lis
     }
 
 
+def _market_implied(conn: sqlite3.Connection, match_id: int) -> dict:
+    """The bookmakers' own probabilities for this match, house margin removed.
+
+    Every other feature here is derived from past results, so they all restate
+    the same information in different ways. A closing price is set by people
+    outside this system using information the match history does not contain -
+    injuries, team news, money actually staked - which is what makes it worth
+    having rather than a seventh form average.
+
+    Two honest caveats:
+
+    - These are CLOSING prices in the training data (football-data.co.uk's Avg*
+      columns), taken before kickoff, so this is not leakage. But at prediction
+      time we serve current prices, not closing ones, so train and serve differ
+      slightly in distribution. The alternative - dropping the strongest public
+      predictor in football - is worse.
+    - Coverage is 78% of finished matches, so `has_market_odds` matters: without
+      it the model would read a missing price as a confident 0.33/0.33/0.33.
+    """
+    rows = conn.execute(
+        "SELECT market, selection, odds_value FROM odds "
+        "WHERE match_id=? AND market IN ('1x2','totals')", (match_id,)
+    ).fetchall()
+    if not rows:
+        return {"implied_home": None, "implied_draw": None, "implied_away": None,
+                "implied_over_25": None, "has_market_odds": 0}
+
+    by_selection: dict[str, list[float]] = {}
+    for row in rows:
+        key = f"{row['market']}:{row['selection']}"
+        if row["odds_value"] and row["odds_value"] > 1.0:
+            by_selection.setdefault(key, []).append(float(row["odds_value"]))
+
+    one_x_two = {k.split(":", 1)[1]: v for k, v in by_selection.items() if k.startswith("1x2:")}
+    totals = {k.split(":", 1)[1]: v for k, v in by_selection.items() if k.startswith("totals:")}
+
+    home = odds_math.devigged_probability(one_x_two, "1", ("X", "2"))
+    draw = odds_math.devigged_probability(one_x_two, "X", ("1", "2"))
+    away = odds_math.devigged_probability(one_x_two, "2", ("1", "X"))
+    over = odds_math.devigged_probability(totals, "Over 2.5", ("Under 2.5",))
+    return {
+        "implied_home": home, "implied_draw": draw, "implied_away": away,
+        "implied_over_25": over,
+        "has_market_odds": 1 if home is not None else 0,
+    }
+
+
 def _team_perspective(rows: list, team_id: int) -> list[dict]:
     out = []
     for r in rows:
@@ -153,6 +202,9 @@ def _rest_days(perspective_rows: list[dict], match_date: str) -> float:
         return 7.0
 
 
+_ENV_CACHE: dict[tuple, dict] = {}
+
+
 def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, before_date: str, limit: int = 300) -> dict:
     """League-wide baseline rates - legitimate signal for lower/youth divisions
     that are structurally higher-scoring, not just a cold-start fallback."""
@@ -169,12 +221,19 @@ def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, b
     }
     if league_id is None:
         return defaults
+    # Keyed to the month: a league's scoring/card/corner environment does not
+    # move measurably inside one, and recomputing it per match is what makes a
+    # full retrain hours rather than minutes.
+    cache_key = (league_id, before_date[:7], limit)
+    if cache_key in _ENV_CACHE:
+        return _ENV_CACHE[cache_key]
     rows = conn.execute(
         "SELECT home_score, away_score FROM matches WHERE league_id=? AND status='FINISHED' "
         "AND match_date < ? AND home_score IS NOT NULL ORDER BY match_date DESC LIMIT ?",
         (league_id, before_date, limit),
     ).fetchall()
     if len(rows) < 20:
+        _ENV_CACHE[cache_key] = defaults
         return defaults
     n = len(rows)
     team5, team7, combined7, conceded_sum = 0, 0, 0, 0
@@ -191,26 +250,34 @@ def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, b
     # fewer matches than goals do, so folding them into the loop above would
     # mean either dropping goal rows that lack stats or reporting a rate over a
     # denominator that is mostly missing.
+    # LIMIT-bounded like the goals query above. Without it these aggregate a
+    # league's ENTIRE corner history on every single match, which took feature
+    # building to 214ms and a full-corpus build to nearly 13 hours.
     stat_env = conn.execute(
         """
-        SELECT AVG(c.home_corners + c.away_corners) / 2.0 AS corners_per_team,
-               COUNT(*) AS n
-        FROM matches m JOIN corners c ON c.match_id = m.id AND c.is_validated = 1
-        WHERE m.league_id = ? AND m.match_date < ?
+        SELECT AVG(corners) / 2.0 AS corners_per_team, COUNT(*) AS n FROM (
+            SELECT c.home_corners + c.away_corners AS corners
+            FROM matches m JOIN corners c ON c.match_id = m.id AND c.is_validated = 1
+            WHERE m.league_id = ? AND m.match_date < ?
+            ORDER BY m.match_date DESC LIMIT ?
+        )
         """,
-        (league_id, before_date),
+        (league_id, before_date, limit),
     ).fetchone()
     card_env = conn.execute(
         """
-        SELECT AVG(s.yellow_cards_home + s.yellow_cards_away) / 2.0 AS cards_per_team,
-               AVG(s.fouls_home + s.fouls_away) / 2.0 AS fouls_per_team,
-               COUNT(*) AS n
-        FROM matches m JOIN match_stats s ON s.match_id = m.id
-        WHERE m.league_id = ? AND m.match_date < ? AND s.yellow_cards_home IS NOT NULL
+        SELECT AVG(cards) / 2.0 AS cards_per_team, AVG(fouls) / 2.0 AS fouls_per_team,
+               COUNT(*) AS n FROM (
+            SELECT s.yellow_cards_home + s.yellow_cards_away AS cards,
+                   s.fouls_home + s.fouls_away AS fouls
+            FROM matches m JOIN match_stats s ON s.match_id = m.id
+            WHERE m.league_id = ? AND m.match_date < ? AND s.yellow_cards_home IS NOT NULL
+            ORDER BY m.match_date DESC LIMIT ?
+        )
         """,
-        (league_id, before_date),
+        (league_id, before_date, limit),
     ).fetchone()
-    return {
+    result = {
         "league_pct_team_5plus": team5 / n, "league_pct_team_7plus": team7 / n,
         "league_pct_combined_7plus": combined7 / n, "league_avg_goals_conceded": conceded_sum / n / 2,
         "league_avg_corners_per_team": (
@@ -223,6 +290,8 @@ def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, b
             card_env["fouls_per_team"] if card_env and card_env["n"] >= 20
             else defaults["league_avg_fouls_per_team"]),
     }
+    _ENV_CACHE[cache_key] = result
+    return result
 
 
 def _h2h_features(conn: sqlite3.Connection, home_team_id: int, away_team_id: int, before_date: str) -> dict:
@@ -388,6 +457,16 @@ def build_match_features(conn: sqlite3.Connection, match_id: int) -> dict:
             rates["fouls_for"] if rates["fouls_for"] is not None else env["league_avg_fouls_per_team"])
         features[f"{side}_card_matches"] = rates["card_matches"]
 
+    # Market-implied probabilities. None where the match has no priced odds;
+    # the neutral substitutes below are paired with has_market_odds so the model
+    # can tell "the market says it is even" from "we have no market".
+    implied = _market_implied(conn, match_id)
+    features["implied_home"] = implied["implied_home"] if implied["implied_home"] is not None else 0.40
+    features["implied_draw"] = implied["implied_draw"] if implied["implied_draw"] is not None else 0.27
+    features["implied_away"] = implied["implied_away"] if implied["implied_away"] is not None else 0.33
+    features["implied_over_25"] = implied["implied_over_25"] if implied["implied_over_25"] is not None else 0.52
+    features["has_market_odds"] = implied["has_market_odds"]
+
     h2h = _h2h_features(conn, home_id, away_id, match_date)
     features.update(h2h)
     features["total_goals_avg_combined"] = (features["home_total_goals_avg_5"] + features["away_total_goals_avg_5"]) / 2
@@ -433,4 +512,7 @@ FEATURE_COLUMNS = [
     "home_cards_for_avg", "home_fouls_for_avg", "home_card_matches",
     "away_cards_for_avg", "away_fouls_for_avg", "away_card_matches",
     "league_avg_corners_per_team", "league_avg_cards_per_team", "league_avg_fouls_per_team",
+    # Market-implied, de-vigged. The only inputs here not derived from results
+    # we already model.
+    "implied_home", "implied_draw", "implied_away", "implied_over_25", "has_market_odds",
 ]

@@ -18,15 +18,24 @@ from agents.base import Agent, AgentResult
 from agents.lineup_agent import agent as lineup_agent
 from agents.news_agent import agent as news_agent
 from agents.odds_agent import agent as odds_agent
+from agents.market_psychology_agent import agent as market_psychology_agent
+from agents.player_agent import agent as player_agent
 from agents.referee_agent import agent as referee_agent
 from agents.rss_agent import agent as rss_agent
+from agents.travel_agent import agent as travel_agent
 from core.db import get_connection
 from core.provider_registry import registry
 from core.quota_tracker import usage_fraction
 
 logger = logging.getLogger(__name__)
 
-AGENTS: tuple[Agent, ...] = (lineup_agent, news_agent, rss_agent, referee_agent, odds_agent)
+# Order matters only for readability - the coordinator runs each independently
+# and budget-guards them separately. Cheap/keyless agents are listed first so a
+# reader sees what still works once the metered providers are exhausted.
+AGENTS: tuple[Agent, ...] = (
+    rss_agent, market_psychology_agent, travel_agent,
+    lineup_agent, news_agent, referee_agent, player_agent, odds_agent,
+)
 
 # Above this share of a provider's window, only agents that need no external
 # call may run. Leaves headroom for the ingestion jobs, which feed the models
