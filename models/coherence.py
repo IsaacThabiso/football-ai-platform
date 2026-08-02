@@ -35,11 +35,31 @@ LADDERS: tuple[tuple[str, ...], ...] = (
     ("over_25", "over_35", "over_45", "over_55", "combined_7plus", "combined_10plus"),
     ("corners_95", "corners_105", "corners_125", "corners_135", "corners_145"),
     ("team_5plus", "team_7plus", "team_10plus"),
+    ("cards_25", "cards_35", "cards_45"),
+    # `red_card` is NOT here. A sending-off is a different event, not a higher
+    # rung on the yellow-card line, and forcing it below cards_45 would be
+    # arithmetic nonsense.
+    ("fh_over_05", "fh_over_15"),
+    ("sh_over_05", "sh_over_15"),
 )
 
 # Mutually exclusive and exhaustive - exactly one occurs, so these sum to 1.
 EXCLUSIVE_GROUPS: tuple[tuple[str, ...], ...] = (
     ("home_win", "draw", "away_win"),
+)
+
+# (market, the market it is the exact complement of). Each double chance is
+# "everything except one 1X2 outcome", so P(1X) = 1 - P(away_win) exactly.
+#
+# These are trained independently rather than derived, which is deliberate - a
+# directly trained model gets its own calibration instead of inheriting the
+# error of another. But independent training means nothing forces them to agree,
+# and a page showing "Home or Draw 70%" beside "Away Win 45%" is the same class
+# of visible nonsense as 1X2 summing to 1.492.
+COMPLEMENTS: tuple[tuple[str, str], ...] = (
+    ("dc_home_or_draw", "away_win"),
+    ("dc_away_or_draw", "home_win"),
+    ("dc_home_or_away", "draw"),
 )
 
 
@@ -103,10 +123,31 @@ def normalize_exclusive_groups(probs: dict[str, float]) -> dict[str, float]:
     return out
 
 
+def enforce_complements(probs: dict[str, float]) -> dict[str, float]:
+    """Make each double chance the exact complement of its 1X2 outcome.
+
+    The 1X2 leg is authoritative because it has just been renormalized to sum to
+    1 with its two siblings, so it carries three markets' worth of agreement.
+    The double chance is a single independent estimate, so it yields.
+
+    Only applied when the 1X2 leg is present - a double chance predicted for a
+    match with no 1X2 model keeps its own value rather than being blanked.
+    """
+    out = dict(probs)
+    for market, opposite in COMPLEMENTS:
+        if market not in out or out[market] is None:
+            continue
+        if opposite not in out or out[opposite] is None:
+            continue
+        out[market] = min(max(1.0 - float(out[opposite]), 0.0), 1.0)
+    return out
+
+
 def apply(probs: dict[str, float]) -> dict[str, float]:
     """Full coherence pass for one match's markets.
 
-    Ladders first, then exclusive groups: normalization is the harder constraint
-    (an exact equality rather than an ordering), so it runs last and wins.
+    Ladders, then exclusive groups, then complements. Order matters: each step
+    is a harder constraint than the last, and complements read the 1X2 legs, so
+    they must run after those legs have been normalized rather than before.
     """
-    return normalize_exclusive_groups(enforce_ladder_monotonicity(probs))
+    return enforce_complements(normalize_exclusive_groups(enforce_ladder_monotonicity(probs)))

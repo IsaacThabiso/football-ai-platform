@@ -9,6 +9,7 @@ predictor falls back to a Poisson baseline or league-rate estimate instead
 labeled as a baseline rather than presented as a fitted model's output.
 """
 
+import logging
 import sqlite3
 
 from core.db import get_connection
@@ -21,6 +22,8 @@ from models.market_registry import registry
 # inside this; the class_weight="balanced" models this replaced were off by up
 # to 42pp, so this is deliberately generous - it exists to catch catastrophe,
 # not to micro-tune.
+logger = logging.getLogger(__name__)
+
 MAX_CALIBRATION_ERROR = 0.10
 
 # Minimum ROC AUC before a model may be deployed. 0.5 is a coin flip, so this
@@ -31,18 +34,37 @@ MAX_CALIBRATION_ERROR = 0.10
 MIN_ROC_AUC = 0.52
 
 
-def _finished_matches(conn: sqlite3.Connection, requires_corners: bool) -> list:
-    if requires_corners:
-        query = (
-            "SELECT m.id, m.match_date, m.home_score, m.away_score, c.home_corners, c.away_corners "
-            "FROM matches m JOIN corners c ON c.match_id = m.id AND c.is_validated = 1 "
-            "WHERE m.status = 'FINISHED' AND m.home_score IS NOT NULL ORDER BY m.match_date ASC"
-        )
-    else:
-        query = (
-            "SELECT id, match_date, home_score, away_score, NULL AS home_corners, NULL AS away_corners "
-            "FROM matches WHERE status = 'FINISHED' AND home_score IS NOT NULL ORDER BY match_date ASC"
-        )
+# Columns each optional stats table contributes to the training set, and the
+# join that supplies them. Keyed by a market's `requires_table`, so adding a
+# statistic is a config change plus one entry here - it used to be a boolean
+# that could only ever mean "corners".
+_STAT_JOINS: dict[str, tuple[str, str]] = {
+    "corners": (
+        "c.home_corners, c.away_corners",
+        # is_validated is not optional: legacy corner data carried silent 0-0
+        # readings on finished matches, and training on those taught the model
+        # that corners do not happen.
+        "JOIN corners c ON c.match_id = m.id AND c.is_validated = 1",
+    ),
+    "match_stats": (
+        "s.yellow_cards_home, s.yellow_cards_away, s.red_cards_home, s.red_cards_away, "
+        "s.shots_home, s.shots_away, s.shots_on_target_home, s.shots_on_target_away, "
+        "s.fouls_home, s.fouls_away",
+        "JOIN match_stats s ON s.match_id = m.id",
+    ),
+}
+
+
+def _finished_matches(conn: sqlite3.Connection, requires_table: str | None) -> list:
+    extra_columns, join = _STAT_JOINS.get(requires_table or "", ("", ""))
+    select = ("m.id, m.match_date, m.home_score, m.away_score, "
+              "m.home_score_ht, m.away_score_ht")
+    if extra_columns:
+        select = f"{select}, {extra_columns}"
+    query = (
+        f"SELECT {select} FROM matches m {join} "
+        "WHERE m.status = 'FINISHED' AND m.home_score IS NOT NULL ORDER BY m.match_date ASC"
+    )
     return conn.execute(query).fetchall()
 
 
@@ -51,18 +73,41 @@ def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dic
     train_all_markets(), so build_match_features runs once per match (~17k times)
     rather than once per match per market (~17k * 19 times)."""
     market = registry.get(market_name)
-    rows = _finished_matches(conn, market.requires_table == "corners")
+    rows = _finished_matches(conn, market.requires_table)
 
     features_list, labels = [], []
+    skipped = 0
+    first_error: Exception | None = None
     for row in rows:
         try:
-            outcome = market.outcome(row["home_score"], row["away_score"], row["home_corners"], row["away_corners"])
-        except Exception:
+            outcome = market.outcome(**dict(row))
+        except Exception as exc:
+            # Skipping a row whose statistic is missing is correct and routine.
+            # Swallowing EVERY error silently is not: a market whose expression
+            # names a column the query does not select skips all of them, and
+            # the market then reports "insufficient_data" - indistinguishable
+            # from one that genuinely lacks history. Keep the first error so a
+            # broken definition is reported as broken.
+            skipped += 1
+            first_error = first_error or exc
             continue
         if row["id"] not in features_cache:
             features_cache[row["id"]] = build_match_features(conn, row["id"])
         features_list.append(features_cache[row["id"]])
         labels.append(int(outcome))
+
+    if skipped and not labels:
+        # Every single row failed, so this is a broken definition rather than a
+        # thin one. Say which, and say why.
+        logger.error("market %s: all %d rows failed to evaluate - %s: %s",
+                     market_name, skipped, type(first_error).__name__, first_error)
+        return {
+            "market": market_name, "trained": False, "reason": "outcome_fn_failed",
+            "error": f"{type(first_error).__name__}: {first_error}", "rows_seen": skipped,
+        }
+    if skipped:
+        logger.info("market %s: skipped %d of %d rows lacking the stats it needs",
+                    market_name, skipped, len(rows))
 
     n_pos, n_neg = sum(labels), len(labels) - sum(labels)
     if n_pos < registry.min_positive_samples or n_neg < registry.min_negative_samples:

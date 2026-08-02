@@ -21,6 +21,38 @@ class ApiFootballAdapter(BaseProviderAdapter):
         data = self._request("GET", "/fixtures", params=params)
         return (data or {}).get("response", [])
 
+    def fetch_referee(self, date: str | None = None, league_id: str | None = None,
+                      season: str | None = None, **_):
+        """Match officials for fixtures matching the query.
+
+        The referee is already in the /fixtures payload this adapter fetches and
+        throws away. Exposing it as its own capability means the referee agent
+        can ask for exactly that, and one date-scoped call covers every fixture
+        that day rather than one call per match - which matters at 100 requests
+        a day.
+
+        Returns [{provider_fixture_id, referee, home, away, date}], with entries
+        omitted where no official has been appointed yet. An empty list means
+        "no appointments published", which is different from a failed call, and
+        the orchestrator reports the failure separately.
+        """
+        out = []
+        for entry in self.fetch_fixtures(date=date, league_id=league_id, season=season):
+            fixture = entry.get("fixture") or {}
+            referee = (fixture.get("referee") or "").strip()
+            if not referee:
+                continue
+            teams = entry.get("teams") or {}
+            out.append({
+                "provider_fixture_id": fixture.get("id"),
+                # API-Football appends the country: "A Taylor, England".
+                "referee": referee.split(",")[0].strip(),
+                "home": (teams.get("home") or {}).get("name"),
+                "away": (teams.get("away") or {}).get("name"),
+                "date": (fixture.get("date") or "")[:10],
+            })
+        return out
+
     def fetch_standings(self, league_id: str, season: str, **_):
         data = self._request("GET", "/standings", params={"league": league_id, "season": season})
         return (data or {}).get("response", [])

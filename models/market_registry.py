@@ -1,19 +1,42 @@
 """Reads config/market_definitions.yaml into MarketDefinition objects.
 
-outcome_fn is compiled once into a real function via a restricted eval
-namespace (only home_score/away_score/home_corners/away_corners visible) -
-this is what lets one generic training loop (models/trainer.py) serve every
-market instead of ~16 near-identical hand-written blocks.
+outcome_fn is evaluated in a restricted namespace built from whatever match
+facts the caller supplies - this is what lets one generic training loop
+(models/trainer.py) serve every market instead of ~16 near-identical
+hand-written blocks.
+
+The namespace used to be four fixed names (home_score, away_score,
+home_corners, away_corners), which made "generic" true only for goals and
+corners. Cards could not be expressed at all, and neither could half-time
+goals, despite 122,558 rows of card data and 181,951 matches carrying
+half-time scores. Facts are now passed as keyword arguments, so a market that
+needs a new statistic needs a new SELECT column and nothing else.
 """
 
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import yaml
 
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "market_definitions.yaml"
 
 _SAFE_BUILTINS = {"max": max, "min": min, "abs": abs}
+
+# Every fact a market expression may reference. Anything absent evaluates as
+# None, so an expression that needs a statistic this match does not have raises
+# a TypeError and the row is skipped - which is correct, and is how a corners
+# market already skips a match with no validated corner reading.
+_FACT_NAMES = (
+    "home_score", "away_score",
+    "home_score_ht", "away_score_ht",
+    "home_corners", "away_corners",
+    "yellow_cards_home", "yellow_cards_away",
+    "red_cards_home", "red_cards_away",
+    "shots_home", "shots_away",
+    "shots_on_target_home", "shots_on_target_away",
+    "fouls_home", "fouls_away",
+)
 
 
 @dataclass
@@ -28,12 +51,25 @@ class MarketDefinition:
     exclude_from_value_bets: bool = False
     notes: str = ""
 
-    def outcome(self, home_score: int, away_score: int, home_corners: int | None = None, away_corners: int | None = None) -> bool:
-        namespace = {
-            "home_score": home_score, "away_score": away_score,
-            "home_corners": home_corners, "away_corners": away_corners,
-            "__builtins__": _SAFE_BUILTINS,
-        }
+    def outcome(self, home_score: int | None = None, away_score: int | None = None,
+                home_corners: int | None = None, away_corners: int | None = None,
+                **facts: Any) -> bool:
+        """True if this market won, given the match facts supplied.
+
+        Goals and corners stay positional because every existing caller and test
+        passes them that way; everything else arrives as keywords. Unsupplied
+        facts are None rather than missing, so a bad expression fails loudly
+        with a TypeError instead of a NameError that reads like a typo.
+        """
+        namespace: dict[str, Any] = dict.fromkeys(_FACT_NAMES)
+        namespace.update(
+            home_score=home_score, away_score=away_score,
+            home_corners=home_corners, away_corners=away_corners,
+        )
+        # Only declared facts are visible: a market definition is config, and
+        # config should not be able to reach arbitrary names.
+        namespace.update({k: v for k, v in facts.items() if k in _FACT_NAMES})
+        namespace["__builtins__"] = _SAFE_BUILTINS
         return bool(eval(self.outcome_fn_src, namespace))  # noqa: S307 - restricted namespace, config-controlled expressions only
 
 

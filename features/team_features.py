@@ -20,14 +20,14 @@ def _get_team_matches(conn: sqlite3.Connection, team_id: int, before_date: str, 
     # rows directly, which gets progressively slower as history accumulates.
     return conn.execute(
         """
-        SELECT match_date, home_team_id, away_team_id, home_score, away_score FROM (
-            SELECT match_date, home_team_id, away_team_id, home_score, away_score
+        SELECT id, match_date, home_team_id, away_team_id, home_score, away_score FROM (
+            SELECT id, match_date, home_team_id, away_team_id, home_score, away_score
             FROM matches WHERE home_team_id=? AND status='FINISHED' AND match_date < ?
             ORDER BY match_date DESC LIMIT ?
         )
         UNION ALL
-        SELECT match_date, home_team_id, away_team_id, home_score, away_score FROM (
-            SELECT match_date, home_team_id, away_team_id, home_score, away_score
+        SELECT id, match_date, home_team_id, away_team_id, home_score, away_score FROM (
+            SELECT id, match_date, home_team_id, away_team_id, home_score, away_score
             FROM matches WHERE away_team_id=? AND status='FINISHED' AND match_date < ?
             ORDER BY match_date DESC LIMIT ?
         )
@@ -35,6 +35,63 @@ def _get_team_matches(conn: sqlite3.Connection, team_id: int, before_date: str, 
         """,
         (team_id, before_date, limit, team_id, before_date, limit, limit),
     ).fetchall()
+
+
+def _team_stat_rates(conn: sqlite3.Connection, team_id: int, recent_matches: list) -> dict:
+    """A team's recent corner and card rates, for and against.
+
+    These exist because the corners models had NO corner inputs at all. Every
+    market trained on the same goals-only feature set, so a corners model was
+    asked to predict corner counts from goals form - a large part of why all
+    five sat at roughly coin-flip discrimination, alongside their small training
+    sets.
+
+    Takes the matches `_get_team_matches` has ALREADY fetched rather than
+    querying for them again. The first version of this filtered with
+    `WHERE (home_team_id = ? OR away_team_id = ?)`, which is precisely the form
+    the comment on _get_team_matches warns about: SQLite abandons the per-team
+    index and scans, and feature building went from 38ms to 508ms per match -
+    eight hours for a full retrain. Keying on match_id hits a primary key on
+    match_stats and a unique index on corners instead.
+    """
+    empty = {"corners_for": None, "corners_against": None, "corner_matches": 0,
+             "cards_for": None, "fouls_for": None, "card_matches": 0}
+    ids = [r["id"] for r in recent_matches]
+    if not ids:
+        return empty
+    marks = ",".join("?" for _ in ids)
+    was_home = {r["id"]: r["home_team_id"] == team_id for r in recent_matches}
+
+    corners_for, corners_against = [], []
+    for row in conn.execute(
+        f"SELECT match_id, home_corners, away_corners FROM corners "
+        f"WHERE match_id IN ({marks}) AND is_validated = 1", ids
+    ):
+        home = was_home.get(row["match_id"], True)
+        corners_for.append(row["home_corners"] if home else row["away_corners"])
+        corners_against.append(row["away_corners"] if home else row["home_corners"])
+
+    cards_for, fouls_for = [], []
+    for row in conn.execute(
+        f"SELECT match_id, yellow_cards_home, yellow_cards_away, fouls_home, fouls_away "
+        f"FROM match_stats WHERE match_id IN ({marks})", ids
+    ):
+        home = was_home.get(row["match_id"], True)
+        yellow = row["yellow_cards_home"] if home else row["yellow_cards_away"]
+        fouls = row["fouls_home"] if home else row["fouls_away"]
+        if yellow is not None:
+            cards_for.append(yellow)
+        if fouls is not None:
+            fouls_for.append(fouls)
+
+    return {
+        "corners_for": sum(corners_for) / len(corners_for) if corners_for else None,
+        "corners_against": sum(corners_against) / len(corners_against) if corners_against else None,
+        "corner_matches": len(corners_for),
+        "cards_for": sum(cards_for) / len(cards_for) if cards_for else None,
+        "fouls_for": sum(fouls_for) / len(fouls_for) if fouls_for else None,
+        "card_matches": len(cards_for),
+    }
 
 
 def _team_perspective(rows: list, team_id: int) -> list[dict]:
@@ -99,9 +156,16 @@ def _rest_days(perspective_rows: list[dict], match_date: str) -> float:
 def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, before_date: str, limit: int = 300) -> dict:
     """League-wide baseline rates - legitimate signal for lower/youth divisions
     that are structurally higher-scoring, not just a cold-start fallback."""
+    # Corner and card baselines measured across the whole corpus on 2026-08-02:
+    # ~5.2 corners and ~1.7 yellows per team per match. Used when a league has
+    # too little history of its own, and as the substitute for a team that has
+    # none - zero would be a lie, since a team with no recorded corners has not
+    # been observed taking none.
     defaults = {
         "league_pct_team_5plus": 0.08, "league_pct_team_7plus": 0.01,
         "league_pct_combined_7plus": 0.06, "league_avg_goals_conceded": 1.4,
+        "league_avg_corners_per_team": 5.2, "league_avg_cards_per_team": 1.7,
+        "league_avg_fouls_per_team": 12.0,
     }
     if league_id is None:
         return defaults
@@ -123,9 +187,41 @@ def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, b
         if h + a >= 7:
             combined7 += 1
         conceded_sum += h + a
+    # Corner and card environments come from their own query: they cover far
+    # fewer matches than goals do, so folding them into the loop above would
+    # mean either dropping goal rows that lack stats or reporting a rate over a
+    # denominator that is mostly missing.
+    stat_env = conn.execute(
+        """
+        SELECT AVG(c.home_corners + c.away_corners) / 2.0 AS corners_per_team,
+               COUNT(*) AS n
+        FROM matches m JOIN corners c ON c.match_id = m.id AND c.is_validated = 1
+        WHERE m.league_id = ? AND m.match_date < ?
+        """,
+        (league_id, before_date),
+    ).fetchone()
+    card_env = conn.execute(
+        """
+        SELECT AVG(s.yellow_cards_home + s.yellow_cards_away) / 2.0 AS cards_per_team,
+               AVG(s.fouls_home + s.fouls_away) / 2.0 AS fouls_per_team,
+               COUNT(*) AS n
+        FROM matches m JOIN match_stats s ON s.match_id = m.id
+        WHERE m.league_id = ? AND m.match_date < ? AND s.yellow_cards_home IS NOT NULL
+        """,
+        (league_id, before_date),
+    ).fetchone()
     return {
         "league_pct_team_5plus": team5 / n, "league_pct_team_7plus": team7 / n,
         "league_pct_combined_7plus": combined7 / n, "league_avg_goals_conceded": conceded_sum / n / 2,
+        "league_avg_corners_per_team": (
+            stat_env["corners_per_team"] if stat_env and stat_env["n"] >= 20
+            else defaults["league_avg_corners_per_team"]),
+        "league_avg_cards_per_team": (
+            card_env["cards_per_team"] if card_env and card_env["n"] >= 20
+            else defaults["league_avg_cards_per_team"]),
+        "league_avg_fouls_per_team": (
+            card_env["fouls_per_team"] if card_env and card_env["n"] >= 20
+            else defaults["league_avg_fouls_per_team"]),
     }
 
 
@@ -277,6 +373,21 @@ def build_match_features(conn: sqlite3.Connection, match_id: int) -> dict:
         features[f"{side}_points_per_game_season"] = rank_info["points_per_game_season"]
         features[f"_{side}_table_size"] = rank_info["table_size"]
 
+        # League-average fallbacks rather than zero: a team with no corner
+        # history has not been recorded taking zero corners, and feeding 0.0
+        # would teach the model that missing data predicts a low-corner match.
+        rates = _team_stat_rates(conn, team_id, rows)
+        features[f"{side}_corners_for_avg"] = (
+            rates["corners_for"] if rates["corners_for"] is not None else env["league_avg_corners_per_team"])
+        features[f"{side}_corners_against_avg"] = (
+            rates["corners_against"] if rates["corners_against"] is not None else env["league_avg_corners_per_team"])
+        features[f"{side}_corner_matches"] = rates["corner_matches"]
+        features[f"{side}_cards_for_avg"] = (
+            rates["cards_for"] if rates["cards_for"] is not None else env["league_avg_cards_per_team"])
+        features[f"{side}_fouls_for_avg"] = (
+            rates["fouls_for"] if rates["fouls_for"] is not None else env["league_avg_fouls_per_team"])
+        features[f"{side}_card_matches"] = rates["card_matches"]
+
     h2h = _h2h_features(conn, home_id, away_id, match_date)
     features.update(h2h)
     features["total_goals_avg_combined"] = (features["home_total_goals_avg_5"] + features["away_total_goals_avg_5"]) / 2
@@ -315,4 +426,11 @@ FEATURE_COLUMNS = [
     "h2h_goals_avg", "h2h_home_wins", "h2h_max_goals",
     "total_goals_avg_combined", "form_differential", "rank_gap", "has_standings",
     "league_pct_team_5plus", "league_pct_team_7plus", "league_pct_combined_7plus", "league_avg_goals_conceded",
+    # Corner and card inputs. Their absence is why the corners models were asked
+    # to predict corner counts from goals form alone.
+    "home_corners_for_avg", "home_corners_against_avg", "home_corner_matches",
+    "away_corners_for_avg", "away_corners_against_avg", "away_corner_matches",
+    "home_cards_for_avg", "home_fouls_for_avg", "home_card_matches",
+    "away_cards_for_avg", "away_fouls_for_avg", "away_card_matches",
+    "league_avg_corners_per_team", "league_avg_cards_per_team", "league_avg_fouls_per_team",
 ]

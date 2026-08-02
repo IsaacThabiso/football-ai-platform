@@ -343,7 +343,8 @@ def job_settle_predictions():
         ).fetchall()
         for p in unsettled:
             match = conn.execute(
-                "SELECT home_score, away_score FROM matches WHERE id=?", (p["match_id"],)
+                "SELECT home_score, away_score, home_score_ht, away_score_ht "
+                "FROM matches WHERE id=?", (p["match_id"],)
             ).fetchone()
             if match["home_score"] is None:
                 continue
@@ -351,14 +352,25 @@ def job_settle_predictions():
                 "SELECT home_corners, away_corners FROM corners WHERE match_id=? AND is_validated=1 LIMIT 1",
                 (p["match_id"],),
             ).fetchone()
+            # Cards and shots. Without this a cards market is predicted every
+            # cycle and never settled, so it would never appear in accuracy or
+            # in the model auditor - visible on the page, invisible in the
+            # scoring.
+            stats = conn.execute(
+                "SELECT yellow_cards_home, yellow_cards_away, red_cards_home, red_cards_away, "
+                "shots_home, shots_away, shots_on_target_home, shots_on_target_away, "
+                "fouls_home, fouls_away FROM match_stats WHERE match_id=? LIMIT 1",
+                (p["match_id"],),
+            ).fetchone()
             market = market_registry.get(p["market"])
+            facts = dict(match)
+            facts.update(dict(corners) if corners else {})
+            facts.update(dict(stats) if stats else {})
             try:
-                actual = market.outcome(
-                    match["home_score"], match["away_score"],
-                    corners["home_corners"] if corners else None,
-                    corners["away_corners"] if corners else None,
-                )
+                actual = market.outcome(**facts)
             except Exception:
+                # The statistic this market needs has not arrived for this match
+                # yet; leave it unsettled so a later pass can pick it up.
                 continue
             is_correct = int((p["predicted_probability"] >= 0.5) == actual)
             conn.execute(
