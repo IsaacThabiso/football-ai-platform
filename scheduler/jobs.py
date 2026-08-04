@@ -399,6 +399,23 @@ def _write_prediction(conn, match_id: int, market_name: str, prob: float, model_
     )
 
 
+# Matches per write transaction. A prediction pass runs 5+ minutes over ~420
+# fixtures, and committing only at the end held SQLite's single writer for that
+# entire time - far past the 30s busy_timeout, so every other writer failed
+# outright rather than waiting. Measured live: a club_metadata run died with
+# "database is locked" after 590 seconds, discarding stadium data already
+# fetched from Wikidata, and the scheduler's own job_runs bookkeeping failed the
+# same way.
+#
+# Committing in batches is safe here specifically because _write_prediction is
+# an idempotent upsert keyed on (match_id, market, model_version): a pass
+# interrupted halfway leaves correct predictions for the fixtures it reached,
+# and the next pass rewrites them anyway. Coherence is still applied across all
+# markets of a match BEFORE any of them is written, so a batch never splits a
+# match's markets apart.
+PREDICTION_COMMIT_BATCH = 25
+
+
 def job_generate_predictions():
     """The only writer of predictions/player_goal_predictions - never a Flask route."""
     conn = get_connection()
@@ -445,6 +462,8 @@ def job_generate_predictions():
                 logger.warning(f"goalscorer prediction failed for match {match_id}: {e}")
 
             n_matches += 1
+            if n_matches % PREDICTION_COMMIT_BATCH == 0:
+                conn.commit()
         conn.commit()
     finally:
         conn.close()
@@ -496,6 +515,12 @@ def job_settle_predictions():
                 (int(actual), is_correct, p["id"]),
             )
             settled += 1
+            # Batched for the same reason as job_generate_predictions above:
+            # holding the single SQLite writer for the length of a full pass
+            # starves every other process. Each row is independent and settling
+            # is idempotent, so a partial pass is simply a shorter one.
+            if settled % PREDICTION_COMMIT_BATCH == 0:
+                conn.commit()
         conn.commit()
     finally:
         conn.close()

@@ -129,8 +129,13 @@ JOBS: tuple[Job, ...] = (
     # A 213MB download plus a streaming CSV import.
     Job("kaggle_datasets", jobs.job_refresh_kaggle_datasets,
         CronTrigger(day=1, hour=5), max_runtime=3 * HOUR, expected_interval=31 * DAY, lane=BULK_LANE),
+    # 3 hours because the first real run took 1h44m: 35 season files, and almost
+    # every match in them already exists from football-data.co.uk, so the cost is
+    # dedup and team resolution rather than download. Budgeted from that
+    # measurement rather than from a guess - an hour would have had the
+    # supervisor kill it a little over halfway through.
     Job("openfootball", jobs.job_sync_openfootball,
-        CronTrigger(day_of_week="wed", hour=6), max_runtime=HOUR,
+        CronTrigger(day_of_week="wed", hour=6), max_runtime=3 * HOUR,
         expected_interval=7 * DAY, lane=BULK_LANE),
 )
 

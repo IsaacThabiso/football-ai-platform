@@ -41,6 +41,40 @@ def _looks_like_another_side(label: str) -> bool:
     return any(marker in lowered for marker in _REJECT_LABEL_MARKERS)
 
 
+# Values in leagues.country that name no country at all. `teams.league_id` points
+# at whichever league first created the team, and for a great many clubs that is
+# "Club Friendlies" - whose country is 'World'. Filtering Wikidata on that
+# rejected every candidate: measured on the first live pass, 'Norwich City',
+# 'Ipswich Town', 'Bristol City' and 'Paris Saint-Germain' all carried 'World'
+# and all four were discarded. Only 'unknown' and '' were being skipped here.
+_NON_COUNTRIES = frozenset({"unknown", "world", "international", "europe", "africa",
+                            "asia", "south america", "north america", "n/a", ""})
+
+# Wikidata's P17 country for a British club is the sovereign state, so every
+# English, Scottish, Welsh and Northern Irish club answers 'United Kingdom'
+# while the league registry - correctly, for football - says 'England'. Compared
+# directly, that mismatch silently rejected all 19 English leagues plus the
+# Scottish ones, which is most of the clubs this project actually predicts.
+_COUNTRY_ALIASES = {
+    "england": "united kingdom", "scotland": "united kingdom",
+    "wales": "united kingdom", "northern ireland": "united kingdom",
+    "great britain": "united kingdom", "uk": "united kingdom",
+    "usa": "united states of america", "united states": "united states of america",
+}
+
+
+def _country_key(value: str | None) -> str | None:
+    """A comparable country, or None when the value names no country.
+
+    None means "do not filter on this" rather than "filter for nothing" - the
+    distinction the previous check lost.
+    """
+    normalized = normalize(value or "")
+    if normalized in _NON_COUNTRIES:
+        return None
+    return _COUNTRY_ALIASES.get(normalized, normalized)
+
+
 def _to_int(value):
     try:
         return int(float(str(value).replace(",", "").strip()))
@@ -71,22 +105,33 @@ def choose_entity(team_name: str, country: str | None, candidates: list[dict]) -
     if not query_tokens:
         return None, "team name has no distinctive tokens"
 
+    query_country = _country_key(country)
+
     scored = []
+    # Which filter discarded each candidate, so a rejection says what actually
+    # happened. Every one of these used to report "no candidate accounted for
+    # every distinctive word", which sent the first investigation of this
+    # straight at the token matcher when the real cause was the country check.
+    rejected: dict[str, int] = {}
     for candidate in candidates:
         label = candidate.get("club_label") or ""
         if _looks_like_another_side(label) and not _looks_like_another_side(team_name):
+            rejected["a different side of the club"] = rejected.get("a different side of the club", 0) + 1
             continue
         if _qualifiers(normalize(label)) != query_quals:
+            rejected["qualifiers disagree"] = rejected.get("qualifiers disagree", 0) + 1
             continue
-        if country and candidate.get("country"):
-            if normalize(country) not in ("unknown", "") and \
-                    normalize(candidate["country"]) != normalize(country):
-                continue
+        cand_country = _country_key(candidate.get("country"))
+        if query_country and cand_country and cand_country != query_country:
+            key = f"country {candidate.get('country')!r} != {country!r}"
+            rejected[key] = rejected.get(key, 0) + 1
+            continue
         cand_tokens = _tokens(label, noise, aliases)
         score, unmatched = _pair_match(query_tokens, cand_tokens)
         # Same rule as the football-data.co.uk matcher: a distinctive word left
         # unaccounted for means these are different clubs.
         if not score or unmatched:
+            rejected["unmatched words"] = rejected.get("unmatched words", 0) + 1
             continue
         # Prefer a candidate that actually carries a venue - an entity with no
         # stadium tells us nothing, so between two equal names take the useful one.
@@ -94,7 +139,8 @@ def choose_entity(team_name: str, country: str | None, candidates: list[dict]) -
                        -abs(len(cand_tokens) - len(query_tokens)), candidate))
 
     if not scored:
-        return None, "no candidate accounted for every distinctive word"
+        detail = ", ".join(f"{n}x {why}" for why, n in sorted(rejected.items(), key=lambda kv: -kv[1]))
+        return None, f"no candidate survived ({detail})" if detail else "no candidates returned"
     scored.sort(key=lambda row: row[:3], reverse=True)
     if len(scored) > 1 and scored[0][:3] == scored[1][:3]:
         return None, (f"tie between {scored[0][3].get('club_label')!r} and "

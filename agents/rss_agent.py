@@ -62,7 +62,14 @@ def fetch_all_feeds(force: bool = False) -> list[dict]:
             # A dead feed must be visible. Silently returning nothing is
             # indistinguishable from a quiet news day, and that is precisely how
             # a broken source survives unnoticed for weeks.
-            logger.warning("rss: %s returned nothing (%s)", feed["name"], result.error)
+            # CallResult carries `reason`, not `error`. Attribute access here
+            # raised AttributeError on the very first dead feed, which aborted
+            # fetch_all_feeds and took the whole agent down with it - so the
+            # diagnostic written to make a broken feed visible was itself what
+            # made rss_news fail every single run since it was added. Nothing
+            # caught it because the failure looked like an agent error, not a
+            # feed error.
+            logger.warning("rss: %s returned nothing (%s)", feed["name"], result.reason)
             continue
         for item in result.data:
             url = item.get("url")
