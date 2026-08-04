@@ -11,8 +11,6 @@ rotates a provider's own keys on 401/403/429, and skips providers out of quota.
 """
 
 import logging
-import sqlite3
-import time
 
 from agents.base import Agent, AgentResult
 from agents.lineup_agent import agent as lineup_agent
@@ -23,7 +21,7 @@ from agents.player_agent import agent as player_agent
 from agents.referee_agent import agent as referee_agent
 from agents.rss_agent import agent as rss_agent
 from agents.travel_agent import agent as travel_agent
-from core.db import get_connection
+from core.db import get_connection, write_with_retry
 from core.provider_registry import registry
 from core.quota_tracker import usage_fraction
 
@@ -54,33 +52,11 @@ def _budget_blocked(agent: Agent) -> str | None:
     return None
 
 
-STORE_RETRIES = 4
-STORE_BACKOFF_SECONDS = 1.5
-
-
-def _write_with_retry(conn, write) -> int:
-    """Run `write(conn)` inside a commit, retrying while SQLite is busy.
-
-    Flask, the scheduler and any manual run share one SQLite writer, and a
-    long-running job can hold it past the 5s busy_timeout. Observed live: a
-    lock discarded 21 news findings that had already been paid for in provider
-    quota. Waiting a few seconds beats throwing away fetched data - or, for the
-    run ledger, losing the record of what an agent actually did.
-    """
-    last_error: Exception | None = None
-    for attempt in range(STORE_RETRIES):
-        try:
-            result = write(conn)
-            conn.commit()
-            return result
-        except sqlite3.OperationalError as e:
-            if "locked" not in str(e).lower() and "busy" not in str(e).lower():
-                raise
-            last_error = e
-            conn.rollback()
-            if attempt + 1 < STORE_RETRIES:
-                time.sleep(STORE_BACKOFF_SECONDS * (attempt + 1))
-    raise last_error if last_error else RuntimeError("write failed without an error")
+# The retry that used to live here is now core/db.py::write_with_retry - the
+# feature backfill hit the same failure (a lock discarded 6,400 rows of computed
+# features, as one here once discarded 21 news findings already paid for in
+# provider quota), and a third copy of the same loop was not the answer.
+_write_with_retry = write_with_retry
 
 
 def _record_run(conn, match_id: int, result: AgentResult) -> None:

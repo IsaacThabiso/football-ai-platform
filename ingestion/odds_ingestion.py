@@ -7,7 +7,7 @@ don't share our match IDs.
 import logging
 from datetime import date, timedelta
 
-from core.db import get_connection
+from core.db import commit_with_retry, get_connection
 from core.orchestrator import call_specific
 from ingestion.common import _qualifiers, normalize
 # The conservative name matcher built and tested for football-data.co.uk. Odds
@@ -174,7 +174,7 @@ def ingest_the_odds_api(league_names: list[str] | None = None) -> int:
                                 selection = f"{outcome['name']} {outcome['point']}"
                             _store_odds(conn, match_id, book["title"], market["key"], selection, outcome["price"], "the_odds_api")
                             count += 1
-            conn.commit()  # per-league, not once at the end - see ingest_oddsapi_io_odds for why
+            commit_with_retry(conn)  # per-league, not once at the end - see ingest_oddsapi_io_odds for why
     finally:
         conn.close()
     return count
@@ -279,7 +279,7 @@ def ingest_oddsapi_io_odds(days_ahead: int = ODDS_HORIZON_DAYS) -> int:
             # call per fixture - holding a write transaction open across it
             # contends with that logging connection (see corners_ingestion.py's
             # near-identical "database is locked" bug for the full explanation).
-            conn.commit()
+            commit_with_retry(conn)
     finally:
         conn.close()
     return count
@@ -314,7 +314,7 @@ def ingest_odds_api_io_odds() -> int:
                         if "label" in outcome_row:
                             continue
                         count += _store_outcome_row(conn, match_id, bookmaker, market_name, outcome_row)
-            conn.commit()  # per-event, not once at the end - see the comment in ingest_oddsapi_io_odds
+            commit_with_retry(conn)  # per-event, not once at the end - see the comment in ingest_oddsapi_io_odds
     finally:
         conn.close()
     return count
@@ -387,7 +387,7 @@ def ingest_bzzoiro_odds(limit: int = 200) -> int:
                         row.get("market") or market, selection, float(price), "bzzoiro",
                     )
                     count += 1
-                conn.commit()  # per event, never across the next network call
+                commit_with_retry(conn)  # per event, never across the next network call
     finally:
         conn.close()
     return count

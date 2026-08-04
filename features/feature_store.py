@@ -143,14 +143,26 @@ def refresh_features(conn: sqlite3.Connection, limit: int | None = None,
 
 
 def _flush(conn: sqlite3.Connection, rows: list[tuple]) -> None:
-    conn.executemany(
-        "INSERT INTO match_features (match_id, feature_hash, feature_values, computed_at) "
-        "VALUES (?,?,?,datetime('now')) "
-        "ON CONFLICT(match_id) DO UPDATE SET feature_hash=excluded.feature_hash, "
-        "feature_values=excluded.feature_values, computed_at=excluded.computed_at",
-        rows,
-    )
-    conn.commit()
+    """Write a batch, waiting out a busy writer rather than losing it.
+
+    The first live backfill died here with "database is locked" after 6,400
+    rows - the scheduler, the web server and this pass were all writing, and a
+    fixed busy_timeout is not enough against a bulk import holding the writer.
+    Every row in the batch costs ~97ms of computation, so discarding one is
+    expensive in a way a retry is not.
+    """
+    from core.db import write_with_retry
+
+    def write(c):
+        c.executemany(
+            "INSERT INTO match_features (match_id, feature_hash, feature_values, computed_at) "
+            "VALUES (?,?,?,datetime('now')) "
+            "ON CONFLICT(match_id) DO UPDATE SET feature_hash=excluded.feature_hash, "
+            "feature_values=excluded.feature_values, computed_at=excluded.computed_at",
+            rows,
+        )
+
+    write_with_retry(conn, write)
 
 
 def prune_stale(conn: sqlite3.Connection) -> int:

@@ -1,6 +1,7 @@
 """Single canonical schema for football.db. Nothing else creates or alters tables."""
 
 import sqlite3
+import time
 from pathlib import Path
 
 DB_PATH = Path(__file__).resolve().parent.parent / "football.db"
@@ -535,6 +536,74 @@ def get_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
     conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
+
+
+WRITE_RETRIES = 5
+WRITE_BACKOFF_SECONDS = 2.0
+
+
+def write_with_retry(conn: sqlite3.Connection, write):
+    """Run `write(conn)` and commit, waiting out a busy writer rather than failing.
+
+    BUSY_TIMEOUT_MS already makes a writer wait, but it is not always enough:
+    up to four processes share this file, and a bulk pass - a feature backfill,
+    an openfootball import - can hold the writer past any fixed timeout. What
+    happens then is the part worth avoiding, because SQLite raises and the
+    caller usually has no retry, so work already done is simply discarded.
+
+    Both observed live: a lock threw away 21 news findings already paid for in
+    provider quota, and a feature backfill died after 6,400 rows of computation.
+    Neither failure was a deadlock - every writer here holds a short
+    transaction - so waiting is always the right move.
+
+    Only retries lock/busy errors. A constraint violation or a schema error is a
+    real bug and must surface immediately rather than be attempted five times.
+    """
+    last_error: Exception | None = None
+    for attempt in range(WRITE_RETRIES):
+        try:
+            result = write(conn)
+            conn.commit()
+            return result
+        except sqlite3.OperationalError as exc:
+            message = str(exc).lower()
+            if "locked" not in message and "busy" not in message:
+                raise
+            last_error = exc
+            conn.rollback()
+            if attempt + 1 < WRITE_RETRIES:
+                time.sleep(WRITE_BACKOFF_SECONDS * (attempt + 1))
+    raise last_error if last_error else RuntimeError("write failed without an error")
+
+
+def commit_with_retry(conn: sqlite3.Connection) -> None:
+    """Commit already-staged work, waiting out a busy writer.
+
+    Distinct from write_with_retry above, and the difference matters: that one
+    rolls back and re-runs the write, which is only possible when the caller
+    still has the data to hand. An ingestion loop has already spent a network
+    call and staged the inserts, so a rollback would discard prices that cost
+    real provider quota to fetch. Retrying the commit alone keeps them - the
+    transaction is still intact after a busy error, nothing has been lost yet.
+
+    This is what turned a lock into a lost run: ingest_odds died with "database
+    is locked" 126 seconds in, abandoning odds for every fixture it had not yet
+    committed, at a moment when only 6 of 388 upcoming matches had a price at
+    all.
+    """
+    last_error: Exception | None = None
+    for attempt in range(WRITE_RETRIES):
+        try:
+            conn.commit()
+            return
+        except sqlite3.OperationalError as exc:
+            message = str(exc).lower()
+            if "locked" not in message and "busy" not in message:
+                raise
+            last_error = exc
+            if attempt + 1 < WRITE_RETRIES:
+                time.sleep(WRITE_BACKOFF_SECONDS * (attempt + 1))
+    raise last_error if last_error else RuntimeError("commit failed without an error")
 
 
 def _migrate_additive_columns(conn: sqlite3.Connection) -> None:

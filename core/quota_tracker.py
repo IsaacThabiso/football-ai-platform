@@ -16,11 +16,14 @@ confirmed live for api_football (2 unused fallback keys, but the shared
 counter alone already blocked all further calls for the day).
 """
 
+import logging
 import sqlite3
 import time
 
-from core.db import get_connection
+from core.db import get_connection, write_with_retry
 from core.provider_registry import Provider
+
+logger = logging.getLogger(__name__)
 
 WINDOW_SECONDS = {"minute": 60, "hour": 3600, "day": 86400, "month": 2_592_000}
 
@@ -79,23 +82,44 @@ def record_call(
     own_conn = conn is None
     conn = conn or get_connection()
     try:
-        conn.execute(
-            "INSERT INTO api_usage_log "
-            "(provider_name, capability, endpoint, status, http_status, latency_ms, "
-            " rate_limit_remaining_header, error_message, key_index) VALUES (?,?,?,?,?,?,?,?,?)",
-            (
-                provider_name,
-                capability,
-                endpoint,
-                status,
-                http_status,
-                latency_ms,
-                rate_limit_remaining_header,
-                error_message,
-                key_index,
-            ),
-        )
-        conn.commit()
+        def write(c):
+            c.execute(
+                "INSERT INTO api_usage_log "
+                "(provider_name, capability, endpoint, status, http_status, latency_ms, "
+                " rate_limit_remaining_header, error_message, key_index) VALUES (?,?,?,?,?,?,?,?,?)",
+                (
+                    provider_name,
+                    capability,
+                    endpoint,
+                    status,
+                    http_status,
+                    latency_ms,
+                    rate_limit_remaining_header,
+                    error_message,
+                    key_index,
+                ),
+            )
+
+        try:
+            write_with_retry(conn, write)
+        except sqlite3.OperationalError:
+            # A failure to RECORD a call must never destroy the call's RESULT.
+            #
+            # This is written from inside the orchestrator, so it runs after
+            # every provider request in the platform - and an exception here
+            # propagated all the way out and aborted the whole ingestion.
+            # Measured: ingest_odds died 126 seconds in with "database is
+            # locked" raised from this line, discarding prices already fetched,
+            # at a moment when 6 of 388 upcoming fixtures had any price at all.
+            # The response was paid for in quota and was sitting in memory.
+            #
+            # Losing a usage row means the rolling window under-counts slightly
+            # and a provider could be allowed marginally over its budget. That
+            # is a far smaller harm than throwing away fetched data, and it is
+            # logged loudly rather than swallowed, so a systematic problem is
+            # still visible.
+            logger.error("could not record the %s call against quota - the call itself succeeded, "
+                         "so usage is now slightly under-counted", provider_name, exc_info=True)
     finally:
         if own_conn:
             conn.close()
