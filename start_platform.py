@@ -4,13 +4,16 @@
     python start_platform.py --status   # report what is running, change nothing
     python start_platform.py --stop     # stop the watchdog and supervisor
 
-Three processes in a chain, each restarting the one below it:
+Four processes, each kept alive by the one above it:
 
-    watchdog  ->  supervisor  ->  scheduler (26 jobs)
+    watchdog  ->  supervisor  ->  scheduler (27 jobs)
+              ->  web (waitress)
 
-Only the watchdog is started here; it starts the supervisor, which starts the
-scheduler. Starting them separately by hand is what left the platform with a
-supervisor nobody was watching.
+Only the watchdog is started here; it starts the other two. Starting them
+separately by hand is what left the platform with a supervisor nobody was
+watching, and then with a website nobody was watching - the site ran only while
+a terminal stayed open, and every page returned connection-refused the moment
+that session ended.
 
 Detached on purpose. These were previously started as ordinary background
 processes owned by whichever shell launched them, so closing that shell took the
@@ -32,6 +35,7 @@ sys.path.insert(0, str(ROOT))
 from scheduler.liveness import read_state, verdict  # noqa: E402
 from scheduler.supervisor import LOCK_PATH, _pid_alive  # noqa: E402
 from scheduler.watchdog import WATCHDOG_LOCK_PATH as WATCHDOG_LOCK  # noqa: E402
+from scheduler.watchdog import WEB_HEALTH_URL, WEB_LOCK_PATH, web_is_healthy  # noqa: E402
 
 
 def _pid_from(path: Path) -> int | None:
@@ -50,6 +54,10 @@ def status() -> dict:
         "supervisor_pid": _pid_from(LOCK_PATH),
         "scheduler_liveness": "no report yet" if state is None else (verdict(state) or "healthy"),
         "jobs_running": ", ".join(running) or "none",
+        "web_pid": _pid_from(WEB_LOCK_PATH),
+        # Health, not pid: a web process can be up and serving 500s.
+        "web_health": "healthy" if web_is_healthy() else "NOT SERVING",
+        "web_url": WEB_HEALTH_URL.replace("/api/v1/health", "/"),
     }
 
 
@@ -82,11 +90,12 @@ def start() -> int:
     print(f"watchdog started, pid {child.pid}")
 
     # The chain takes a moment: the watchdog spawns the supervisor, which spawns
-    # the scheduler, which imports every provider adapter plus sklearn.
+    # the scheduler, which imports every provider adapter plus sklearn. The web
+    # server comes up alongside and warms its provenance cache.
     print("waiting for the chain to come up...")
-    for _ in range(24):
+    for _ in range(36):
         time.sleep(5)
-        if read_state() is not None:
+        if read_state() is not None and web_is_healthy():
             break
     _print_status()
     return 0
@@ -94,7 +103,9 @@ def start() -> int:
 
 def stop() -> int:
     stopped = []
-    for name, path in (("watchdog", WATCHDOG_LOCK), ("supervisor", LOCK_PATH)):
+    # Watchdog first, so it does not restart the others as they are being
+    # stopped underneath it.
+    for name, path in (("watchdog", WATCHDOG_LOCK), ("supervisor", LOCK_PATH), ("web", WEB_LOCK_PATH)):
         pid = _pid_from(path)
         if pid is None:
             continue

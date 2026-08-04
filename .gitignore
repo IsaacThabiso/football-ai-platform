@@ -47,8 +47,11 @@ data/raw/
 scheduler.log
 supervisor.log
 watchdog.log
+web.log
+feature_backfill.log
 scheduler.heartbeat
 scheduler.liveness.json
 scheduler.lock
 scheduler.supervisor.lock
 watchdog.lock
+web.lock

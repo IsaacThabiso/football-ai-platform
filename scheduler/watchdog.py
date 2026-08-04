@@ -1,4 +1,4 @@
-"""Restarts the supervisor if it dies. One level up from what the supervisor does.
+"""Keeps the supervisor AND the website alive. The top of the process tree.
 
 The supervisor keeps the scheduler alive, but nothing kept the SUPERVISOR alive,
 and that gap is not theoretical: on 2026-08-03 the supervisor's last log line was
@@ -7,14 +7,23 @@ on the machine at all. Every self-healing property of the platform was gated
 behind one unwatched process, so the platform had a single point of failure whose
 whole job was to remove single points of failure.
 
-The relationship here is exactly the one the supervisor has with the scheduler,
-so the mechanism is the same and deliberately simpler: the supervisor already
-publishes its pid in scheduler.supervisor.lock and already ships a working
-liveness check for it, so this reuses both rather than inventing a second
-protocol. There is no heartbeat: the supervisor's own loop is a sleep and a file
-read, with nothing in it that can block, so "the process exists" is a sufficient
-health signal for it. The subtle failures all live further down, and the
-supervisor is already watching for those.
+The website then repeated the same failure one tier over. All of that supervision
+covered the background work and none of it covered Flask, so the site ran only
+while somebody kept a terminal open - and when that session ended, every page
+returned connection-refused with nothing to notice or care. Hence two children
+here rather than one.
+
+They are watched DIFFERENTLY, on purpose:
+
+  supervisor   by pid. Its loop is a sleep and a file read with nothing in it
+               that can block, so "the process exists" is sufficient. The subtle
+               failures live further down and it is already watching for those.
+
+  web          by HTTP. A Flask process can be perfectly alive while every page
+               500s on a locked or missing database - /api/v1/health touches the
+               database precisely so that this check means "can serve" rather
+               than "replied". This is the same distinction scheduler/liveness.py
+               draws between the process being up and the queue draining.
 
     python -m scheduler.watchdog
 
@@ -30,6 +39,8 @@ import os
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -50,6 +61,23 @@ POLL_SECONDS = 30
 # The supervisor writes its lock file as its first act, but only after importing
 # scheduler.liveness and starting up. Allow for that before concluding it failed.
 STARTUP_GRACE_SECONDS = 60
+
+# Web tier. Checked over HTTP rather than by pid, because a Flask process that
+# is alive but cannot reach the database serves 500s on every page while its pid
+# looks perfectly healthy.
+WEB_LOCK_PATH = ROOT / "web.lock"
+WEB_HEALTH_URL = os.environ.get("WEB_HEALTH_URL", "http://127.0.0.1:8000/api/v1/health")
+WEB_HEALTH_TIMEOUT_SECONDS = 10
+
+# Consecutive failed health checks before a restart. One failure is a request
+# that lost a race with a slow query or a WAL checkpoint; three across 90
+# seconds is a server that is actually down. Restarting on the first blip would
+# reproduce the supervisor's old false-positive problem in the web tier.
+WEB_FAILURES_BEFORE_RESTART = 3
+
+# Waitress binds the port and imports the whole app, including sklearn, and the
+# provenance cache warms on a background thread. Give it room before judging.
+WEB_STARTUP_GRACE_SECONDS = 45
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -80,6 +108,55 @@ def spawn_supervisor() -> subprocess.Popen:
     )
 
 
+def web_pid() -> int | None:
+    try:
+        pid = int(WEB_LOCK_PATH.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    return pid if _pid_alive(pid) else None
+
+
+def web_is_healthy() -> bool:
+    """Whether the site can actually serve a page.
+
+    /api/v1/health runs a real query, so a 200 here means the database is
+    reachable too. Any non-200, any timeout, any connection refused counts as
+    unhealthy - there is no partial credit for a web server that answers with an
+    error.
+    """
+    try:
+        with urllib.request.urlopen(WEB_HEALTH_URL, timeout=WEB_HEALTH_TIMEOUT_SECONDS) as response:
+            return response.status == 200
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+
+
+def spawn_web() -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-m", "app.serve"],
+        cwd=str(ROOT),
+        stdout=open(ROOT / "web.log", "a", encoding="utf-8", buffering=1),
+        stderr=subprocess.STDOUT,
+    )
+
+
+def _stop_web(pid: int) -> None:
+    """Kill the process holding the port before starting a replacement.
+
+    A web server that is unhealthy but still bound to :8000 would make the new
+    one fail instantly on "address already in use", and the watchdog would then
+    respawn into that same failure forever.
+    """
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+    else:
+        os.kill(pid, 15)
+    for _ in range(20):
+        if not _pid_alive(pid):
+            return
+        time.sleep(1)
+
+
 def _already_running() -> bool:
     try:
         pid = int(WATCHDOG_LOCK_PATH.read_text(encoding="utf-8").strip())
@@ -97,6 +174,8 @@ def run() -> int:
     logger.info("watchdog started, pid %s", os.getpid())
 
     child: subprocess.Popen | None = None
+    web_child: subprocess.Popen | None = None
+    web_failures = 0
     try:
         while True:
             if supervisor_pid() is None:
@@ -110,11 +189,41 @@ def run() -> int:
                     logger.info("no supervisor running - starting one")
                 child = spawn_supervisor()
                 time.sleep(STARTUP_GRACE_SECONDS)
+
+            # Web tier. Checked by health rather than by pid, so a process that
+            # is up but cannot serve is treated as down - which is what a
+            # visitor experiences.
+            if web_is_healthy():
+                if web_failures:
+                    logger.info("web recovered after %d failed check(s)", web_failures)
+                web_failures = 0
+            else:
+                web_failures += 1
+                running = web_pid()
+                logger.warning("web health check failed (%d/%d)%s", web_failures,
+                               WEB_FAILURES_BEFORE_RESTART,
+                               "" if running else " - no web process is running")
+                # A missing process needs no grace period; an unhealthy one gets
+                # the benefit of the doubt for a couple of cycles first.
+                if running is None or web_failures >= WEB_FAILURES_BEFORE_RESTART:
+                    if running is not None:
+                        logger.error("stopping unresponsive web process %s", running)
+                        _stop_web(running)
+                    if web_child is not None:
+                        logger.error("web is gone (last spawn pid %s, exit %s) - restarting",
+                                     web_child.pid, web_child.poll())
+                    else:
+                        logger.info("starting the web server")
+                    web_child = spawn_web()
+                    web_failures = 0
+                    time.sleep(WEB_STARTUP_GRACE_SECONDS)
+
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt:
-        # The supervisor is left running on purpose: it has its own lifecycle
-        # and stopping the watchdog is not a request to stop the platform.
-        logger.info("watchdog interrupted - leaving the supervisor running")
+        # Both children are left running on purpose: they have their own
+        # lifecycles, and stopping the watchdog is not a request to take the
+        # platform down. start_platform.py --stop is that request.
+        logger.info("watchdog interrupted - leaving the supervisor and web server running")
         return 0
     finally:
         if WATCHDOG_LOCK_PATH.exists() and \
