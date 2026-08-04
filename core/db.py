@@ -402,6 +402,34 @@ CREATE TABLE IF NOT EXISTS job_runs (
     detail TEXT
 );
 
+-- Precomputed model inputs, one row per finished match.
+--
+-- Feature building costs ~97ms per match, and every market retrains over the
+-- same corpus - so a full retrain spent roughly six hours recomputing values
+-- that cannot change, since a finished match's form windows are fixed the
+-- moment it ends. Two training runs died to this before it was materialised:
+-- one at 18.4 hours with zero of 32 markets written.
+--
+-- `feature_values` is a JSON ARRAY, not an object, ordered to match
+-- features/team_features.py::FEATURE_COLUMNS - roughly a third the bytes of
+-- repeating 90 key names on every one of 214k rows. That is only safe because
+-- `feature_hash` pins the column list that produced it: change FEATURE_COLUMNS
+-- and the hash changes, every row is stale by definition, and
+-- features/feature_store.py recomputes rather than silently mapping values onto
+-- the wrong names.
+--
+-- Deliberately not 90 typed columns. The feature set changes often (65 -> 90 in
+-- one session), and each change would otherwise be a schema migration on a
+-- 214k-row table.
+-- Named feature_values, not values: `values` is a SQL keyword and would need
+-- quoting in every statement that touches it.
+CREATE TABLE IF NOT EXISTS match_features (
+    match_id INTEGER PRIMARY KEY REFERENCES matches(id),
+    feature_hash TEXT NOT NULL,
+    feature_values TEXT NOT NULL,
+    computed_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
 -- Small key/value scratchpad for resumable ingestion. The history backfill
 -- walks ~345 pages of provider results and must pick up where it stopped
 -- rather than re-fetching from the start on every scheduler cycle.
@@ -472,6 +500,9 @@ CREATE INDEX IF NOT EXISTS idx_agent_runs_match ON agent_runs(match_id, agent, r
 -- asks about all 27 jobs on every pass, so it seeks per job_id and takes the
 -- newest row rather than scanning the ledger.
 CREATE INDEX IF NOT EXISTS idx_job_runs_job_time ON job_runs(job_id, started_at DESC);
+-- features/feature_store.py sweeps for rows built against a superseded
+-- FEATURE_COLUMNS, which is every row the moment the feature set changes.
+CREATE INDEX IF NOT EXISTS idx_match_features_hash ON match_features(feature_hash);
 CREATE INDEX IF NOT EXISTS idx_corners_match ON corners(match_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_match ON predictions(match_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_market ON predictions(market);

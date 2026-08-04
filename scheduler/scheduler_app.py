@@ -13,6 +13,7 @@ import logging
 import os
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -120,6 +121,54 @@ def _on_job_error(event):
     logger.error("job %s raised", event.job_id, exc_info=event.exception)
 
 
+def _overdue_job_ids() -> set[str]:
+    """Jobs whose last success is older than their own cadence.
+
+    APScheduler has no persistent jobstore here, so every restart resets every
+    IntervalTrigger and a job first fires one FULL interval after start. That is
+    the mechanism that starved the long-cadence work: the 4-hourly agent sweep
+    and the weekly Wikidata/Kaggle/OpenFootball jobs need the process to survive
+    hours or days, and through the period the supervisor was killing healthy
+    schedulers six times a day it almost never did. Four ingestion sources sat
+    at zero rows because of it - not because they were broken, but because their
+    trigger kept going back to the start.
+
+    Fixing the false-positive kills makes that rare; this makes it survivable.
+    The job_runs ledger already knows when each job last succeeded, so a restart
+    can start the overdue ones promptly instead of waiting out a fresh interval.
+
+    Failing to read the ledger is not fatal - the worst case is the old
+    behaviour, which is a delay rather than an error.
+    """
+    try:
+        from core.db import get_connection
+        conn = get_connection()
+        try:
+            overdue = set()
+            for job in JOBS:
+                if not job.catch_up:
+                    continue
+                row = conn.execute(
+                    "SELECT (julianday('now') - julianday(started_at)) * 86400 AS age "
+                    "FROM job_runs WHERE job_id=? AND ok=1 ORDER BY started_at DESC LIMIT 1",
+                    (job.id,),
+                ).fetchone()
+                if row is None or row["age"] > job.expected_interval:
+                    overdue.add(job.id)
+            return overdue
+        finally:
+            conn.close()
+    except Exception:
+        logger.exception("could not read the job ledger - every job waits a full interval")
+        return set()
+
+
+# Gap between catch-up runs. They all share two executor threads, so firing
+# every overdue job at once just queues them; staggering keeps the startup
+# window from looking like a stall and lets the quick jobs through first.
+CATCHUP_STAGGER_SECONDS = 90
+
+
 def build_scheduler() -> BackgroundScheduler:
     # Two lanes, deliberately one thread each. Every job shares one SQLite
     # writer, and running two at the same instant crashed live with "database is
@@ -136,9 +185,19 @@ def build_scheduler() -> BackgroundScheduler:
     # allows a run five minutes late rather than dropping it.
     common = {"max_instances": 1, "coalesce": True, "misfire_grace_time": 300}
 
+    overdue = _overdue_job_ids()
+    catchup_at = datetime.now(timezone.utc) + timedelta(seconds=CATCHUP_STAGGER_SECONDS)
     for job in (*JOBS, QUEUE_BEAT):
+        extra = {}
+        if job.id in overdue:
+            extra["next_run_time"] = catchup_at
+            catchup_at += timedelta(seconds=CATCHUP_STAGGER_SECONDS)
         scheduler.add_job(run_job, job.trigger, args=[job], id=job.id,
-                          executor=job.lane, **common)
+                          executor=job.lane, **common, **extra)
+    if overdue:
+        logger.info("catching up %d overdue job(s) over the next %d min: %s",
+                    len(overdue), len(overdue) * CATCHUP_STAGGER_SECONDS // 60,
+                    ", ".join(sorted(overdue)))
     return scheduler
 
 

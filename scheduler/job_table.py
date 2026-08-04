@@ -59,6 +59,11 @@ class Job:
     #: a job has stopped, not by APScheduler.
     expected_interval: int
     lane: str = DEFAULT_LANE
+    #: Whether a restart may run this immediately when it is overdue. True for
+    #: everything that fetches data - freshness is the whole point. False for
+    #: work heavy enough that running it on an unplanned restart is worse than
+    #: waiting for its scheduled slot.
+    catch_up: bool = True
     note: str = ""
 
 
@@ -97,9 +102,16 @@ JOBS: tuple[Job, ...] = (
     Job("self_check", jobs.job_self_check,
         IntervalTrigger(hours=6), max_runtime=15 * MINUTE, expected_interval=6 * HOUR),
     # Spawns a detached process and returns immediately, so its own budget is
-    # tiny - the 15-hour training run it starts is nobody's queue problem.
+    # tiny - the multi-hour training run it starts is nobody's queue problem.
+    #
+    # catch_up=False: it is always "overdue" between its weekly slots, so
+    # catching it up would start a fresh multi-hour training run on every
+    # restart, several of which could overlap. Its Sunday 03:00 slot is
+    # deliberate, and a retrain that is a few days late costs nothing - the
+    # active models keep serving.
     Job("retrain_models", jobs.job_retrain_models,
-        CronTrigger(day_of_week="sun", hour=3), max_runtime=5 * MINUTE, expected_interval=7 * DAY),
+        CronTrigger(day_of_week="sun", hour=3), max_runtime=5 * MINUTE,
+        expected_interval=7 * DAY, catch_up=False),
 
     # ---- bulk lane: long, network-bound, infrequent ----
     Job("ingest_odds", jobs.job_ingest_odds,
@@ -115,6 +127,12 @@ JOBS: tuple[Job, ...] = (
     Job("run_agents", jobs.job_run_agents,
         IntervalTrigger(hours=4), max_runtime=2 * HOUR, expected_interval=4 * HOUR, lane=BULK_LANE),
     Job("backfill_history", jobs.job_backfill_history,
+        IntervalTrigger(hours=1), max_runtime=45 * MINUTE, expected_interval=HOUR, lane=BULK_LANE),
+    # Precomputes model inputs for matches that have just finished, so the
+    # weekly retrain reads a table instead of spending ~6 hours rebuilding
+    # features that cannot change. Bounded per pass; the initial full backfill
+    # runs as its own process, not here.
+    Job("refresh_features", jobs.job_refresh_features,
         IntervalTrigger(hours=1), max_runtime=45 * MINUTE, expected_interval=HOUR, lane=BULK_LANE),
     Job("discover_fixtures", jobs.job_discover_fixtures,
         IntervalTrigger(hours=6), max_runtime=90 * MINUTE, expected_interval=6 * HOUR, lane=BULK_LANE),

@@ -43,6 +43,12 @@ logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
 
 PREDICTION_LOOKAHEAD_DAYS = 14
+
+# Matches per feature-store pass. At ~97ms each this is ~5 minutes of work,
+# which fits the hourly cadence with room to spare while still clearing a
+# backlog steadily. The initial full backfill is NOT done this way - it runs as
+# its own process (python -m features.feature_store).
+FEATURE_REFRESH_BATCH = 3000
 MODEL_VERSION = "v1"
 POISSON_MODEL_VERSION = "poisson_baseline_v1"
 
@@ -138,6 +144,25 @@ def job_backfill_history():
     """
     from ingestion.history_backfill import backfill_finished_history
     logger.info(f"history backfill: {backfill_finished_history()}")
+
+
+def job_refresh_features():
+    """Keep the precomputed model inputs current as results arrive.
+
+    Bounded per pass. A finished match's features never change, so the ongoing
+    cost is only the matches that finished since the last run - a few hundred an
+    hour - and the weekly retrain then reads a table instead of spending six
+    hours rebuilding inputs it already had.
+    """
+    from features.feature_store import pending_count, refresh_features
+    conn = get_connection()
+    try:
+        result = refresh_features(conn, limit=FEATURE_REFRESH_BATCH)
+        result["still_pending"] = pending_count(conn)
+    finally:
+        conn.close()
+    logger.info(f"feature store: {result}")
+    return result
 
 
 def job_run_agents():
@@ -292,9 +317,87 @@ def job_self_check():
 
         report["stale_jobs"] = _report_stale_jobs(conn)
         report["idle_agents"] = _report_idle_agents(conn)
+        report["quota"] = _report_quota()
+        report["storage"] = _report_storage(conn)
         return report
     finally:
         conn.close()
+
+
+# Warn above this share of a provider's tightest window. Below the 0.85 ceiling
+# the agent coordinator already enforces, so the warning arrives before work
+# starts being refused rather than after.
+_QUOTA_WARN_FRACTION = 0.80
+
+
+def _report_quota() -> dict:
+    """Daily consumption against budget, per metered provider.
+
+    core/quota_tracker.py has computed this all along and nothing ever looked at
+    it, so a runaway was only discoverable by going and asking. oddsapi_io spent
+    a 250/month budget on 58 matches - 6,842 odds rows each - and that took days
+    to notice. Never logs a key value, only the provider name (see CLAUDE.md).
+    """
+    from core.provider_registry import registry
+    from core.quota_tracker import remaining_quota_summary, usage_fraction
+
+    out = {}
+    for provider in registry.all():
+        if not provider.limits:
+            continue  # unmetered - nothing to run out of
+        try:
+            fraction = usage_fraction(provider)
+            summary = remaining_quota_summary(provider)
+        except Exception:
+            logger.exception("could not read quota for %s", provider.name)
+            continue
+        out[provider.name] = {w: f"{v['used']}/{v['max']}" for w, v in summary.items()}
+        if fraction >= _QUOTA_WARN_FRACTION:
+            logger.warning("self_check: %s is at %.0f%% of its tightest quota window (%s)",
+                           provider.name, fraction * 100, out[provider.name])
+    logger.info(f"self_check quota: {out}")
+    return out
+
+
+# Tables past this row count get named individually in the size report - enough
+# to surface an unbounded log table without listing every lookup table.
+_LARGE_TABLE_ROWS = 50_000
+
+
+def _report_storage(conn) -> dict:
+    """Database size and the biggest tables.
+
+    Nothing measured bytes anywhere in this project, so "the database is
+    growing" was only ever a guess. Logged every pass so the trend is visible in
+    the log without needing a metrics system - an unbounded append-only table
+    shows up as a number that only ever rises.
+    """
+    from core.db import DB_PATH
+
+    size_mb = None
+    try:
+        # WAL contents are real disk usage and can be a large share of it, so a
+        # figure that ignored them would understate the total.
+        size_mb = round(sum(
+            p.stat().st_size for p in
+            (DB_PATH, DB_PATH.with_name(DB_PATH.name + "-wal"), DB_PATH.with_name(DB_PATH.name + "-shm"))
+            if p.exists()) / 1e6, 1)
+    except OSError:
+        logger.exception("could not measure the database size")
+
+    big = {}
+    for (table,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"):
+        try:
+            n = conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+        except Exception:
+            continue
+        if n >= _LARGE_TABLE_ROWS:
+            big[table] = n
+
+    result = {"db_mb": size_mb, "large_tables": dict(sorted(big.items(), key=lambda kv: -kv[1]))}
+    logger.info(f"self_check storage: {result}")
+    return result
 
 
 # Weekly and monthly jobs get an absolute ceiling as well as the multiplier: a
@@ -308,6 +411,15 @@ _AGENTS_TO_WATCH = ("rss_news", "market_psychology", "travel_intel", "referee_in
                     "player_intel", "lineup", "news_intel", "odds_intel")
 
 
+def _duration(seconds: float) -> str:
+    """Human units. A 30-minute cadence rendered as '0h' reads like a bug."""
+    if seconds >= 86400:
+        return f"{seconds / 86400:.0f}d"
+    if seconds >= 3600:
+        return f"{seconds / 3600:.0f}h"
+    return f"{seconds / 60:.0f}m"
+
+
 def _report_stale_jobs(conn) -> list[str]:
     """Jobs that have stopped succeeding, measured against their own cadence.
 
@@ -318,19 +430,29 @@ def _report_stale_jobs(conn) -> list[str]:
     """
     from scheduler.job_table import JOBS
 
+    # How long the ledger has been recording at all. A weekly job cannot be
+    # "overdue" against a ledger that is a day old - it has simply not had the
+    # chance yet, and saying otherwise would fill the log with warnings that
+    # resolve themselves, which is how a real alert gets ignored.
+    ledger_age = conn.execute(
+        "SELECT (julianday('now') - julianday(MIN(started_at))) * 86400 FROM job_runs"
+    ).fetchone()[0] or 0
+
     stale = []
     for job in JOBS:
+        limit = min(job.expected_interval * _STALE_JOB_MULTIPLIER, _MAX_SILENCE_SECONDS)
         row = conn.execute(
             "SELECT started_at, (julianday('now') - julianday(started_at)) * 86400 AS age "
             "FROM job_runs WHERE job_id=? AND ok=1 ORDER BY started_at DESC LIMIT 1",
             (job.id,),
         ).fetchone()
-        limit = min(job.expected_interval * _STALE_JOB_MULTIPLIER, _MAX_SILENCE_SECONDS)
         if row is None:
-            stale.append(f"{job.id} (never succeeded)")
+            if ledger_age > limit:
+                stale.append(f"{job.id} (never succeeded in {_duration(ledger_age)} of records, "
+                             f"expected every {_duration(job.expected_interval)})")
         elif row["age"] > limit:
-            stale.append(f"{job.id} (last success {row['age'] / 3600:.0f}h ago, "
-                         f"expected every {job.expected_interval / 3600:.0f}h)")
+            stale.append(f"{job.id} (last success {_duration(row['age'])} ago, "
+                         f"expected every {_duration(job.expected_interval)})")
     for entry in stale:
         logger.warning(f"self_check: job has stopped succeeding: {entry}")
     return stale

@@ -15,6 +15,7 @@ import sqlite3
 from pathlib import Path
 
 from core.db import DB_PATH, get_connection
+from features.feature_store import load_many
 from features.team_features import FEATURE_COLUMNS, build_match_features
 from models.base_market_model import MODELS_DIR, MarketModel
 from models.market_registry import registry
@@ -241,7 +242,17 @@ def train_all_markets(use_snapshot: bool = True) -> list[dict]:
     else:
         conn = get_connection()
 
+    # Seeded from the feature store, so the first market does not pay ~97ms per
+    # match to rebuild inputs that a finished match fixed the moment it ended.
+    # Anything the store does not hold is still built on demand by train_market
+    # below - a partially populated store makes training slower, never wrong.
     features_cache: dict[int, dict] = {}
+    try:
+        features_cache = load_many(conn)
+        logger.info("feature store supplied %d of the matches this run may need", len(features_cache))
+    except Exception:
+        logger.exception("could not read the feature store - falling back to building every match")
+
     results = []
     # Separate live connection purely for recording results. Opened once but
     # only ever used for short writes between markets, so it never holds a

@@ -62,6 +62,11 @@ BACKOFF_MAX_SECONDS = 300
 
 POLL_SECONDS = 30
 
+# Roll scheduler.log past this size. APScheduler logs every job submission and
+# completion, so the file grows steadily and had no rotation at all - it was
+# simply appended to forever.
+LOG_ROTATE_BYTES = 20 * 1024 * 1024
+
 # How long a freshly spawned child may go without writing any liveness file at
 # all. Startup imports every provider adapter plus sklearn, which is slow.
 STARTUP_GRACE_SECONDS = 5 * 60
@@ -148,7 +153,31 @@ def _kill_orphan_scheduler() -> None:
     SCHEDULER_LOCK_PATH.unlink(missing_ok=True)
 
 
+def _rotate(path: Path) -> None:
+    """Keep one previous generation of a log, so it cannot grow without bound.
+
+    Rotated HERE rather than with logging.RotatingFileHandler because
+    scheduler.log is not written through the logging module at all - it is the
+    child's stdout, redirected at the OS level, and nothing inside the child can
+    roll a handle the parent owns. Spawn time is the only moment the file is
+    closed by everyone, which makes it the only safe moment to move it.
+    """
+    try:
+        if not path.exists() or path.stat().st_size < LOG_ROTATE_BYTES:
+            return
+        previous = path.with_suffix(path.suffix + ".1")
+        previous.unlink(missing_ok=True)
+        path.rename(previous)
+        logger.info("rotated %s at %.1fMB -> %s", path.name,
+                    previous.stat().st_size / 1e6, previous.name)
+    except OSError:
+        # A log that cannot be rotated is a disk-space problem, not a reason to
+        # refuse to start the scheduler.
+        logger.warning("could not rotate %s", path, exc_info=True)
+
+
 def _spawn() -> subprocess.Popen:
+    _rotate(ROOT / "scheduler.log")
     # Same interpreter that is running the supervisor, so the child inherits the
     # virtualenv without depending on PATH.
     return subprocess.Popen(
