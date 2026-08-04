@@ -72,3 +72,59 @@ class TestThresholds:
         # AUC on a few hundred live rows moves by a couple of points from
         # sampling alone; a 0.01 tolerance would report drift every week.
         assert MAX_AUC_DROP >= 0.03
+
+
+class TestAutoRetire:
+    """The auditor acting on what it finds is what makes the platform a loop
+    rather than a chain. Before this, a model could rank matches worse than
+    random indefinitely and the only consequence was a log line."""
+
+    def _report(self, live_auc, settled):
+        return {"over_25": {"live_auc": live_auc, "settled": settled, "degraded": True}}
+
+    def test_retires_a_model_that_is_worse_than_random(self, db_conn):
+        from agents import model_auditor
+        db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) VALUES ('over_25', 0.61, 1)")
+        db_conn.commit()
+
+        assert model_auditor.retire_worse_than_random(self._report(0.42, 500), db_conn) == ["over_25"]
+        assert db_conn.execute(
+            "SELECT is_active FROM model_registry WHERE market='over_25'").fetchone()[0] == 0
+
+    def test_records_why_it_retired(self, db_conn):
+        from agents import model_auditor
+        db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) VALUES ('over_25', 0.61, 1)")
+        db_conn.commit()
+        model_auditor.retire_worse_than_random(self._report(0.42, 500), db_conn)
+        notes = db_conn.execute("SELECT notes FROM model_registry WHERE market='over_25'").fetchone()[0]
+        assert "auto-retired" in notes and "0.42" in notes
+
+    def test_leaves_a_merely_weak_model_alone(self, db_conn):
+        """0.53 is poor but still better than guessing - retiring it would take
+        a working market off the site over a threshold argument."""
+        from agents import model_auditor
+        db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) VALUES ('over_25', 0.61, 1)")
+        db_conn.commit()
+        assert model_auditor.retire_worse_than_random(self._report(0.53, 500), db_conn) == []
+        assert db_conn.execute(
+            "SELECT is_active FROM model_registry WHERE market='over_25'").fetchone()[0] == 1
+
+    def test_will_not_retire_on_a_small_sample(self, db_conn):
+        """A bad fortnight is not a broken model."""
+        from agents import model_auditor
+        db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) VALUES ('over_25', 0.61, 1)")
+        db_conn.commit()
+        assert model_auditor.retire_worse_than_random(self._report(0.30, 120), db_conn) == []
+
+    def test_is_idempotent(self, db_conn):
+        from agents import model_auditor
+        db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) VALUES ('over_25', 0.61, 1)")
+        db_conn.commit()
+        assert model_auditor.retire_worse_than_random(self._report(0.42, 500), db_conn) == ["over_25"]
+        assert model_auditor.retire_worse_than_random(self._report(0.42, 500), db_conn) == []
+
+    def test_a_market_with_no_live_auc_is_untouched(self, db_conn):
+        from agents import model_auditor
+        db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) VALUES ('over_25', 0.61, 1)")
+        db_conn.commit()
+        assert model_auditor.retire_worse_than_random({"over_25": {"live_auc": None, "settled": 500}}, db_conn) == []

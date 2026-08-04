@@ -32,6 +32,16 @@ MAX_LIVE_CALIBRATION_ERROR = 0.10
 # sampling noise, on a sample of at least MIN_SETTLED_TO_JUDGE.
 MAX_AUC_DROP = 0.05
 
+# Below this the model ranks matches WORSE than random - its output is actively
+# misleading, not merely weak, and there is no threshold argument to have about
+# it. This is the only condition that triggers automatic retirement.
+WORSE_THAN_RANDOM_AUC = 0.50
+
+# ...but only on a sample large enough that 0.49 is not just a bad fortnight.
+# Deliberately well above MIN_SETTLED_TO_JUDGE: reporting drift on 100 settled
+# predictions is useful, pulling a model off the site on 100 is not.
+MIN_SETTLED_TO_RETIRE = 200
+
 
 def _auc(pairs: list[tuple[float, int]]) -> float | None:
     """Rank-based AUC (Mann-Whitney), ties averaged.
@@ -125,7 +135,67 @@ def audit(days: int = 60) -> dict:
             logger.warning("model_auditor: %s DEGRADED - %s", market, report[market]["verdict"])
     else:
         logger.info("model_auditor: %d markets checked, none degraded", len(report))
-    return {"markets": report, "degraded": degraded, "window_days": days}
+
+    retired = retire_worse_than_random(report)
+    return {"markets": report, "degraded": degraded, "retired": retired, "window_days": days}
+
+
+def retire_worse_than_random(report: dict, conn=None) -> list[str]:
+    """Deactivate any live model whose LIVE ranking is worse than a coin flip.
+
+    This is the step that turns the platform from a chain into a loop. Every
+    other part already fed forwards - sources into features, features into
+    models, models into predictions - and nothing fed back. A model could decay
+    indefinitely and the only consequence was a line in a log file that nobody
+    reads at three in the morning.
+
+    Deliberately narrow. The only automatic action is retirement, and only on
+    live AUC below 0.5, which is not a judgement call: it means the model ranks
+    matches WORSE than random, so its output is actively misleading rather than
+    merely weak. Calibration drift and an AUC drop against training are still
+    reported and still left to a human, because both can be a temporary run of
+    unusual results rather than a broken model.
+
+    Retiring is safe because it is reversible and because nothing is left
+    guessing: models/base_market_model.py::load_active_model falls back to a
+    labeled baseline or omits the market, and the next retrain can deploy a
+    replacement over the top. scripts/reconcile_model_registry.py already exists
+    to undo this if it fires wrongly - a market retired on 2,055 training rows
+    was reactivated by it once the model was retrained on 80,394.
+    """
+    doomed = [
+        market for market, entry in report.items()
+        if entry.get("live_auc") is not None
+        and entry["live_auc"] < WORSE_THAN_RANDOM_AUC
+        and entry.get("settled", 0) >= MIN_SETTLED_TO_RETIRE
+    ]
+    if not doomed:
+        return []
+
+    # Same borrow-or-own convention as core/quota_tracker.py: close only what we
+    # opened, so a caller (or a test) can pass its own connection in.
+    own_conn = conn is None
+    conn = conn or get_connection()
+    try:
+        retired = []
+        for market in doomed:
+            changed = conn.execute(
+                "UPDATE model_registry SET is_active=0, notes = COALESCE(notes,'') || ? "
+                "WHERE market=? AND is_active=1",
+                (f" | auto-retired by model_auditor: live AUC "
+                 f"{report[market]['live_auc']} over {report[market]['settled']} settled predictions",
+                 market),
+            ).rowcount
+            if changed:
+                retired.append(market)
+                logger.error("model_auditor: RETIRED %s - live AUC %.3f over %d settled predictions "
+                             "is worse than random, so it is no longer served",
+                             market, report[market]["live_auc"], report[market]["settled"])
+        conn.commit()
+        return retired
+    finally:
+        if own_conn:
+            conn.close()
 
 
 if __name__ == "__main__":
