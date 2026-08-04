@@ -41,9 +41,14 @@ Thumbs.db
 # on demand and re-created by the scheduler - it is a cache, not source.
 data/raw/
 
-# Scheduler runtime state. The heartbeat and lock are live process state, and
-# committing either would let a stale pid from another machine block a start.
+# Scheduler runtime state. The liveness report and locks are live process
+# state, and committing either would let a stale pid from another machine block
+# a start.
 scheduler.log
 supervisor.log
+watchdog.log
 scheduler.heartbeat
+scheduler.liveness.json
+scheduler.lock
 scheduler.supervisor.lock
+watchdog.lock

@@ -9,7 +9,9 @@
 - **Corners are only trusted when `is_validated=1`** (FINISHED match, not a 0-0 reading). Legacy corner data had silent corruption; training queries must always filter on this.
 - **Chronological train/test split is ascending by date, holding out the most recent ~15-20%.** The legacy trainer did this backwards (tested on the oldest data) — don't reintroduce that bug.
 - **One global model per market**, not one per league — the long-tail leagues don't have enough data individually; league-environment-rate features let a global model adapt.
-- SQLite runs in WAL mode with `busy_timeout=5000` because the Flask app and the scheduler are two separate processes sharing `football.db`.
+- SQLite runs in WAL mode with `busy_timeout=30000` (`core/db.py::BUSY_TIMEOUT_MS`) because up to four processes share `football.db`: the scheduler's two executor lanes, a manual `scheduler/run_job.py`, and Flask. Waiting beats failing — every writer holds a short transaction, so contention is not deadlock, and giving up throws away data already paid for in provider quota.
+- **Everything the scheduler runs is declared once in `scheduler/job_table.py`** — cadence, lane, and runtime budget. `build_scheduler()`, `scheduler/run_job.py`, the admin trigger route and the freshness check all read that one list. Don't add a job by calling `add_job` directly, and don't hardcode a second list of job names.
+- **Only `model_registry.is_active=1` may serve a model.** Load through `models/base_market_model.py::load_active_model`, never `MarketModel.load` by filename — that is how a model retired for being worse than random kept being served.
 
 ## Layout
 

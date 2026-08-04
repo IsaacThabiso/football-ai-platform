@@ -10,11 +10,13 @@ labeled as a baseline rather than presented as a fitted model's output.
 """
 
 import logging
+import os
 import sqlite3
+from pathlib import Path
 
-from core.db import get_connection
+from core.db import DB_PATH, get_connection
 from features.team_features import FEATURE_COLUMNS, build_match_features
-from models.base_market_model import MarketModel
+from models.base_market_model import MODELS_DIR, MarketModel
 from models.market_registry import registry
 
 # Max allowed |mean(predicted) - observed rate| on the held-out slice before a
@@ -68,10 +70,19 @@ def _finished_matches(conn: sqlite3.Connection, requires_table: str | None) -> l
     return conn.execute(query).fetchall()
 
 
-def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dict) -> dict:
+def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dict,
+                 write_conn: sqlite3.Connection | None = None) -> dict:
     """`features_cache` is a match_id -> features dict shared across all markets by
     train_all_markets(), so build_match_features runs once per match (~17k times)
-    rather than once per match per market (~17k * 19 times)."""
+    rather than once per match per market (~17k * 19 times).
+
+    `conn` is READ-ONLY here and may be a snapshot copy; `write_conn` is where
+    the trained model is recorded and must be the live database. They are
+    separate because training reads for hours and writing takes milliseconds -
+    holding the live connection across the read is what deadlocked an 18-hour
+    run against the scheduler. Defaults to `conn` so existing callers and tests
+    are unaffected.
+    """
     market = registry.get(market_name)
     rows = _finished_matches(conn, market.requires_table)
 
@@ -144,7 +155,8 @@ def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dic
         should_deploy = False
         block_reason = f"roc_auc {auc:.3f} below {MIN_ROC_AUC} - cannot discriminate between matches"
 
-    existing = conn.execute(
+    registry_conn = write_conn if write_conn is not None else conn
+    existing = registry_conn.execute(
         "SELECT brier_score FROM model_registry WHERE market=? AND is_active=1 ORDER BY trained_at DESC LIMIT 1",
         (market_name,),
     ).fetchone()
@@ -156,16 +168,32 @@ def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dic
             block_reason = f"brier {metrics['brier_score']:.4f} worse than active {existing['brier_score']:.4f}"
 
     if should_deploy:
-        model_path = model.save()
-        conn.execute("UPDATE model_registry SET is_active=0 WHERE market=?", (market_name,))
-        conn.execute(
-            "INSERT INTO model_registry (market, model_path, n_train, n_test, accuracy, brier_score, log_loss, "
-            "roc_auc, calibration_error, is_active, notes) VALUES (?,?,?,?,?,?,?,?,?,1,?)",
-            (market_name, str(model_path), metrics.get("n_train"), metrics.get("n_test"), metrics.get("accuracy"),
-             metrics.get("brier_score"), metrics.get("log_loss"), metrics.get("roc_auc"), calib_err,
-             f"trained via models/trainer.py; calibration={metrics.get('calibration_method')}"),
-        )
-        conn.commit()
+        # Stage, record, THEN swap. This used to call model.save() first and
+        # write the registry row afterwards, so a failed registry write left a
+        # deployed artifact with no record of it - which is how 32 .joblib files
+        # came to sit against 13 model_registry rows, and why the model auditor
+        # (which keys off is_active=1) silently skipped 19 markets that were
+        # serving predictions. Writing to a staging path means a half-finished
+        # deploy leaves the previous model in place rather than a new one nobody
+        # approved.
+        model_path = MODELS_DIR / f"{market_name}.joblib"
+        staged_path = model_path.with_name(f"{market_name}.joblib.staging")
+        model.save(staged_path)
+        try:
+            registry_conn.execute("UPDATE model_registry SET is_active=0 WHERE market=?", (market_name,))
+            registry_conn.execute(
+                "INSERT INTO model_registry (market, model_path, n_train, n_test, accuracy, brier_score, log_loss, "
+                "roc_auc, calibration_error, is_active, notes) VALUES (?,?,?,?,?,?,?,?,?,1,?)",
+                (market_name, str(model_path), metrics.get("n_train"), metrics.get("n_test"), metrics.get("accuracy"),
+                 metrics.get("brier_score"), metrics.get("log_loss"), metrics.get("roc_auc"), calib_err,
+                 f"trained via models/trainer.py; calibration={metrics.get('calibration_method')}"),
+            )
+            registry_conn.commit()
+        except Exception:
+            registry_conn.rollback()
+            staged_path.unlink(missing_ok=True)
+            raise
+        os.replace(staged_path, model_path)
 
     result = {"market": market_name, "trained": True, "deployed": should_deploy, **metrics}
     if block_reason:
@@ -173,18 +201,65 @@ def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dic
     return result
 
 
-def train_all_markets() -> list[dict]:
-    conn = get_connection()
+def train_all_markets(use_snapshot: bool = True) -> list[dict]:
+    """Train every market, reading from a private snapshot of the database.
+
+    Training holds one connection open for hours while it builds features for
+    every finished match. Run against the live file, that long-lived reader
+    stops SQLite checkpointing the WAL, the WAL grows without bound, and the
+    scheduler - writing a heartbeat every two minutes - ends up contending with
+    it. Observed on 2026-08-02: 18.4 hours elapsed, ZERO of 32 markets written,
+    CPU at 0.3%, WAL stuck at 51MB, and the supervisor correctly restarting a
+    scheduler whose job queue had stalled behind a job it did not own.
+
+    A snapshot removes the contention rather than tuning around it. Training
+    reads a copy nothing else touches; the live database keeps taking writes at
+    full speed; and the trained models are written back through a normal short
+    connection at the end, which is a fast operation on a handful of rows.
+
+    Set use_snapshot=False for tests and small runs where the copy costs more
+    than the contention would.
+    """
+    snapshot_path: Path | None = None
+    if use_snapshot:
+        snapshot_path = DB_PATH.with_name(f"{DB_PATH.stem}.train-snapshot.db")
+        logger.info("training from a snapshot to avoid contending with the scheduler")
+        source = get_connection()
+        try:
+            # sqlite3's backup API copies a consistent image while the source
+            # stays writable - unlike shutil.copy2, which can catch the file
+            # mid-write and produce a torn database.
+            target = sqlite3.connect(snapshot_path)
+            try:
+                source.backup(target)
+            finally:
+                target.close()
+        finally:
+            source.close()
+        conn = sqlite3.connect(snapshot_path)
+        conn.row_factory = sqlite3.Row
+    else:
+        conn = get_connection()
+
     features_cache: dict[int, dict] = {}
     results = []
+    # Separate live connection purely for recording results. Opened once but
+    # only ever used for short writes between markets, so it never holds a
+    # transaction across the hours of feature building.
+    write_conn = get_connection() if use_snapshot else None
     try:
         for market in registry.all():
             try:
-                results.append(train_market(conn, market.name, features_cache))
+                results.append(train_market(conn, market.name, features_cache, write_conn=write_conn))
             except Exception as e:
+                logger.exception("market %s failed to train", market.name)
                 results.append({"market": market.name, "trained": False, "reason": str(e)})
     finally:
         conn.close()
+        if write_conn is not None:
+            write_conn.close()
+        if snapshot_path is not None:
+            snapshot_path.unlink(missing_ok=True)
     return results
 
 

@@ -5,27 +5,34 @@ eight and a half hours - no fixtures, odds, results or research ingested in that
 window. It had been started as a plain background process, so when the shell
 that owned it went away, so did it.
 
-Two distinct failures have to be covered, and only one of them is "the process
-exited":
+Three distinct failures have to be covered, and only one of them is "the
+process exited":
 
   crashed / killed   the child returns an exit code -> relaunch
-  HUNG               the child never returns at all -> the heartbeat goes
-                     stale, so kill it and relaunch
+  frozen             the process stops responding entirely -> kill, relaunch
+  WEDGED QUEUE       the process is fine but a job is blocked forever, so
+                     nothing behind it will ever run -> kill, relaunch
 
-The second is why liveness is a file written by a SCHEDULED JOB rather than a
-ping from the child's main thread. Jobs run on a single-thread executor, so one
-job blocking on a socket stops every other job while the main thread keeps
-sleeping contentedly. A main-thread ping would report "alive" straight through
-the outage that matters most.
+The third is why liveness is more than a ping from the main thread. But the
+first version of this went too far the other way: it watched a single timestamp
+written by a queued job, so a job that was merely SLOW looked exactly like a job
+that was stuck. It killed the scheduler six times in twenty-four hours, and
+because every restart resets APScheduler's interval triggers, the 4-hourly agent
+sweep and the weekly Wikidata/Kaggle/OpenFootball jobs almost never reached
+their first run - four data sources sat at zero rows because of it.
+
+The rules now live in scheduler/liveness.py::verdict, which reads three separate
+facts and applies a different test to each. A long job that is inside its own
+declared budget is healthy and is left alone. That restraint is the fix.
 
 Run it detached:
 
     python -m scheduler.supervisor
 
 There is one thing this deliberately does not do: survive a reboot. That needs
-an entry the operating system owns, and by instruction this stays in code. While
-the machine is up, the platform heals itself; after a cold boot it stays down
-until something starts this module.
+an entry the operating system owns, and by instruction this stays in code.
+scheduler/watchdog.py restarts THIS process if it dies while the machine is up;
+after a cold boot the platform stays down until something starts one of them.
 """
 
 import logging
@@ -37,17 +44,15 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scheduler.scheduler_app import HEARTBEAT_INTERVAL_MINUTES, HEARTBEAT_PATH
+from scheduler.liveness import LIVENESS_PATH, read_state, verdict
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCK_PATH = ROOT / "scheduler.supervisor.lock"
-
-# Generous on purpose. job_generate_predictions took 4.5 minutes over 367
-# fixtures and the match table has since grown from 85k rows to 240k, so a slow
-# cycle is normal and killing a job that is merely working hard would be worse
-# than the hang it is meant to catch. The heartbeat itself fires every 2 minutes,
-# so this is ~22 missed beats before anything is done.
-STALE_AFTER_SECONDS = 45 * 60
+# Written by the scheduler itself, and read here to find one this supervisor did
+# not start. Not imported from scheduler_app: that module pulls in APScheduler,
+# every provider adapter and sklearn, and the supervisor stays deliberately
+# light so that its own startup cannot be what fails.
+SCHEDULER_LOCK_PATH = ROOT / "scheduler.lock"
 
 # Backoff between relaunches, so a child that dies instantly on a bad import
 # cannot spin the CPU. Caps rather than growing forever - the failure may be a
@@ -57,9 +62,13 @@ BACKOFF_MAX_SECONDS = 300
 
 POLL_SECONDS = 30
 
+# How long a freshly spawned child may go without writing any liveness file at
+# all. Startup imports every provider adapter plus sklearn, which is slow.
+STARTUP_GRACE_SECONDS = 5 * 60
+
 # Handlers are attached to THIS logger rather than through logging.basicConfig.
 # basicConfig does nothing when the root logger already has handlers, and
-# importing scheduler_app above runs its own basicConfig first - so the
+# importing scheduler_app used to run its own basicConfig first - so the
 # supervisor's call was a silent no-op and supervisor.log stayed empty at 0
 # bytes while it was restarting processes perfectly well. Its diagnostics were
 # being discarded precisely when someone would need them: after a crash.
@@ -105,12 +114,38 @@ def _pid_alive(pid: int) -> bool:
     return True
 
 
-def _heartbeat_age() -> float | None:
-    """Seconds since the child last drained its job queue, or None if never."""
+def _kill_orphan_scheduler() -> None:
+    """Stop a scheduler left running by a supervisor that was killed outright.
+
+    Without this, the sequence is: supervisor is force-killed, its scheduler
+    keeps running unwatched, watchdog starts a replacement supervisor, and that
+    supervisor starts a SECOND scheduler beside the first. Two schedulers
+    double-fire all 26 jobs against one SQLite writer - the exact failure
+    scheduler_app.py's docstring warns about, reached from a direction nothing
+    was guarding.
+
+    Killing rather than adopting: a Popen handle cannot be recovered for a
+    process this supervisor did not create, so it could never be waited on or
+    restarted. A clean replacement is the honest option.
+    """
     try:
-        return time.time() - float(HEARTBEAT_PATH.read_text(encoding="utf-8").strip())
+        pid = int(SCHEDULER_LOCK_PATH.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
-        return None
+        return
+    if not _pid_alive(pid):
+        SCHEDULER_LOCK_PATH.unlink(missing_ok=True)
+        return
+    logger.warning("found an orphaned scheduler (pid %s) with no supervisor - stopping it before "
+                   "starting a new one, so the two cannot double-fire every job", pid)
+    if sys.platform == "win32":
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+    else:
+        os.kill(pid, 15)
+    for _ in range(30):
+        if not _pid_alive(pid):
+            break
+        time.sleep(1)
+    SCHEDULER_LOCK_PATH.unlink(missing_ok=True)
 
 
 def _spawn() -> subprocess.Popen:
@@ -140,9 +175,11 @@ def run() -> int:
                      "which would double-fire every job", LOCK_PATH.read_text(encoding="utf-8").strip())
         return 1
     LOCK_PATH.write_text(str(os.getpid()), encoding="utf-8")
+    _kill_orphan_scheduler()
 
     backoff = BACKOFF_START_SECONDS
     child = None
+    spawned_at = 0.0
     try:
         while True:
             if child is None or child.poll() is not None:
@@ -151,29 +188,38 @@ def run() -> int:
                                    child.returncode, backoff)
                     time.sleep(backoff)
                     backoff = min(backoff * 2, BACKOFF_MAX_SECONDS)
-                # A restart must not inherit the dead process's heartbeat, or the
-                # staleness check fires immediately against the new child.
-                HEARTBEAT_PATH.unlink(missing_ok=True)
+                # A restart must not inherit the dead process's liveness file,
+                # or the staleness check fires immediately against the new child.
+                LIVENESS_PATH.unlink(missing_ok=True)
                 child = _spawn()
+                spawned_at = time.time()
                 logger.info("scheduler started, pid %s", child.pid)
 
             time.sleep(POLL_SECONDS)
 
-            age = _heartbeat_age()
-            if age is None:
-                # No beat yet. Allow one full interval plus slack for startup,
-                # which imports every provider adapter.
+            state = read_state()
+            if state is None:
+                # Nothing written yet. Allow for a slow start - importing every
+                # provider adapter and sklearn takes real time - but do not wait
+                # forever, or a child that dies before its first write is never
+                # noticed.
+                if time.time() - spawned_at > STARTUP_GRACE_SECONDS:
+                    logger.error("no liveness file %.0f min after start - restarting pid %s",
+                                 (time.time() - spawned_at) / 60, child.pid)
+                    _stop(child)
+                    child = None
                 continue
-            if age > STALE_AFTER_SECONDS:
-                logger.error("no heartbeat for %.0f min (limit %.0f) - job queue is stuck, "
-                             "restarting pid %s", age / 60, STALE_AFTER_SECONDS / 60, child.pid)
+
+            reason = verdict(state)
+            if reason is not None:
+                logger.error("restarting pid %s: %s", child.pid, reason)
                 _stop(child)
                 child = None
                 continue
-            # A child that is beating is healthy, so stop penalising it for an
-            # earlier crash.
-            if age < HEARTBEAT_INTERVAL_MINUTES * 60 * 2:
-                backoff = BACKOFF_START_SECONDS
+
+            # A child that is reporting healthy is healthy, so stop penalising
+            # it for an earlier crash.
+            backoff = BACKOFF_START_SECONDS
     except KeyboardInterrupt:
         logger.info("supervisor interrupted - stopping scheduler")
         if child is not None:

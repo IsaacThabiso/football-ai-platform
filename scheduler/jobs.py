@@ -3,6 +3,7 @@
 routes are read-only against these tables (see CLAUDE.md)."""
 
 import logging
+from pathlib import Path
 
 from core.db import get_connection
 from features.team_features import build_match_features
@@ -26,7 +27,7 @@ from ingestion.standings_ingestion import (
     sync_football_data_org_competitions,
 )
 from models import coherence
-from models.base_market_model import MarketModel
+from models.base_market_model import clear_active_cache, load_active_model
 from models.goalscorer_model import (
     poisson_prob_at_least,
     predict_match_goalscorers,
@@ -38,6 +39,8 @@ from models.standings_mismatch import scan_all_leagues
 from models.trainer import train_all_markets
 
 logger = logging.getLogger(__name__)
+
+ROOT = Path(__file__).resolve().parent.parent
 
 PREDICTION_LOOKAHEAD_DAYS = 14
 MODEL_VERSION = "v1"
@@ -157,8 +160,26 @@ def job_ingest_squads_and_player_stats():
 
 
 def job_retrain_models():
-    for result in train_all_markets():
-        logger.info(f"train: {result}")
+    """Start training in its own process, and return immediately.
+
+    Training cannot run on the job queue. Measured, build_match_features costs
+    259ms per match, so building the feature cache over 214,706 finished
+    matches takes ~15.5 hours before a single model is fitted - and for all of
+    that time it would hold the executor thread, blocking every fixture sweep,
+    result update and prediction pass behind it. Two runs died to this already:
+    one at 18.4 hours with zero of 32 markets written, and one on 2026-08-03
+    that got through 6 markets before the supervisor restarted the scheduler
+    underneath it.
+
+    The snapshot in models/trainer.py removed the database contention; this
+    removes the thread contention, which is the other half. A detached process
+    can take as long as it needs.
+    """
+    import subprocess
+    import sys
+    child = subprocess.Popen([sys.executable, "-m", "models.trainer"], cwd=str(ROOT))
+    logger.info(f"training started detached as pid {child.pid}")
+    return {"training_pid": child.pid}
 
 
 def job_test_provider_health():
@@ -268,27 +289,74 @@ def job_self_check():
         logger.info(f"self_check: {report}")
         if silent:
             logger.warning(f"self_check: NOTHING recorded in 24h for: {', '.join(silent)}")
-        failures = conn.execute(
-            "SELECT agent, COUNT(*) n FROM agent_runs WHERE ok=0 AND agent LIKE 'job:%' "
-            "AND ran_at > datetime('now','-1 day') GROUP BY agent ORDER BY n DESC"
-        ).fetchall()
-        for row in failures:
-            logger.warning(f"self_check: {row['agent']} failed {row['n']} times in 24h")
+
+        report["stale_jobs"] = _report_stale_jobs(conn)
+        report["idle_agents"] = _report_idle_agents(conn)
         return report
     finally:
         conn.close()
 
 
-_model_cache: dict[str, MarketModel | None] = {}
+# Weekly and monthly jobs get an absolute ceiling as well as the multiplier: a
+# 31-day expected interval times four is four months, which is not a useful
+# alarm. Eight days catches a missed weekly run on its second miss.
+_MAX_SILENCE_SECONDS = 8 * 24 * 3600
+
+# Agents that produce no findings for a fixture legitimately, but should still
+# be RUNNING. Each of these sat at zero rows for days without anything noticing.
+_AGENTS_TO_WATCH = ("rss_news", "market_psychology", "travel_intel", "referee_intel",
+                    "player_intel", "lineup", "news_intel", "odds_intel")
 
 
-def _load_model(market_name: str) -> MarketModel | None:
-    if market_name not in _model_cache:
-        try:
-            _model_cache[market_name] = MarketModel.load(market_name)
-        except FileNotFoundError:
-            _model_cache[market_name] = None
-    return _model_cache[market_name]
+def _report_stale_jobs(conn) -> list[str]:
+    """Jobs that have stopped succeeding, measured against their own cadence.
+
+    job_runs records successes as well as failures, which is what makes this
+    answerable at all - agent_runs held failures only, so a job that had simply
+    stopped running looked exactly like a job that was running fine and quietly.
+    Four ingestion sources sat at zero rows for days inside that blind spot.
+    """
+    from scheduler.job_table import JOBS
+
+    stale = []
+    for job in JOBS:
+        row = conn.execute(
+            "SELECT started_at, (julianday('now') - julianday(started_at)) * 86400 AS age "
+            "FROM job_runs WHERE job_id=? AND ok=1 ORDER BY started_at DESC LIMIT 1",
+            (job.id,),
+        ).fetchone()
+        limit = min(job.expected_interval * _STALE_JOB_MULTIPLIER, _MAX_SILENCE_SECONDS)
+        if row is None:
+            stale.append(f"{job.id} (never succeeded)")
+        elif row["age"] > limit:
+            stale.append(f"{job.id} (last success {row['age'] / 3600:.0f}h ago, "
+                         f"expected every {job.expected_interval / 3600:.0f}h)")
+    for entry in stale:
+        logger.warning(f"self_check: job has stopped succeeding: {entry}")
+    return stale
+
+
+def _report_idle_agents(conn) -> list[str]:
+    """Agents that have not run recently.
+
+    Distinct from the job check above: job_run_agents can succeed while an
+    individual agent inside it never fires, which is exactly what happened -
+    the coordinator ran and five of its eight agents had never produced a single
+    agent_runs row.
+    """
+    idle = []
+    for agent in _AGENTS_TO_WATCH:
+        row = conn.execute(
+            "SELECT (julianday('now') - julianday(MAX(ran_at))) * 86400 AS age "
+            "FROM agent_runs WHERE agent=?", (agent,),
+        ).fetchone()
+        if row is None or row["age"] is None:
+            idle.append(f"{agent} (never run)")
+        elif row["age"] > _MAX_SILENCE_SECONDS:
+            idle.append(f"{agent} (last run {row['age'] / 86400:.0f}d ago)")
+    for entry in idle:
+        logger.warning(f"self_check: agent is idle: {entry}")
+    return idle
 
 
 def _compute_one_market(conn, market, features: dict, match_row) -> tuple[float, str] | None:
@@ -296,7 +364,7 @@ def _compute_one_market(conn, market, features: dict, match_row) -> tuple[float,
     nothing trustworthy to say. Deliberately does NOT write - the caller
     collects every market for the match first so models/coherence.py can
     reconcile them against each other before anything is persisted."""
-    model = _load_model(market.name)
+    model = load_active_model(conn, market.name)
     if model is not None:
         prob = model.predict_proba(features)
         model_version = MODEL_VERSION
@@ -334,7 +402,7 @@ def _write_prediction(conn, match_id: int, market_name: str, prob: float, model_
 def job_generate_predictions():
     """The only writer of predictions/player_goal_predictions - never a Flask route."""
     conn = get_connection()
-    _model_cache.clear()
+    clear_active_cache()
     n_matches = 0
     try:
         matches = conn.execute(

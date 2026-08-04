@@ -24,7 +24,7 @@ from flask import Blueprint, render_template, request
 from core.db import get_connection
 from core.orchestrator import call as orchestrator_call
 from features.team_features import build_match_features
-from models.base_market_model import MarketModel
+from models.base_market_model import load_active_model
 from models.coherence import apply as apply_coherence
 from models.goalscorer_model import predict_match_goalscorers
 
@@ -33,18 +33,6 @@ bp = Blueprint("star_predictions", __name__)
 NARRATIVE_MARKETS = ("home_win", "draw", "away_win", "over_25", "btts", "combined_7plus")
 RESEARCH_SNIPPETS_IN_PROMPT = 6
 MAX_SNIPPET_CHARS_IN_PROMPT = 400
-
-_model_cache: dict[str, MarketModel | None] = {}
-
-
-def _load_model(name: str) -> MarketModel | None:
-    if name not in _model_cache:
-        try:
-            _model_cache[name] = MarketModel.load(name)
-        except FileNotFoundError:
-            _model_cache[name] = None
-    return _model_cache[name]
-
 
 def _find_match(conn, query: str):
     """Best-matching upcoming fixture for a free-text query.
@@ -216,7 +204,7 @@ def star_predictions():
 
                 raw = {}
                 for market_name in NARRATIVE_MARKETS:
-                    model = _load_model(market_name)
+                    model = load_active_model(conn, market_name)
                     if model:
                         raw[market_name] = model.predict_proba(features)
                 # Same coherence pass the scheduler applies, so this page can

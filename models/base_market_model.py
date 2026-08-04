@@ -24,6 +24,7 @@ slice fits the calibrator, and the most recent slice is held out untouched for
 honest evaluation.
 """
 
+import logging
 from pathlib import Path
 
 import joblib
@@ -31,6 +32,8 @@ import numpy as np
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
+
+logger = logging.getLogger(__name__)
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "data" / "models"
 
@@ -134,3 +137,43 @@ class MarketModel:
         instance.model = blob["model"]
         instance.metrics = blob.get("metrics", {})
         return instance
+
+
+_active_cache: dict[str, MarketModel | None] = {}
+
+
+def clear_active_cache() -> None:
+    """Drop the memoized models, so a caller starting a fresh pass picks up
+    anything retrained or retired since."""
+    _active_cache.clear()
+
+
+def load_active_model(conn, market_name: str) -> MarketModel | None:
+    """The APPROVED model for a market, or None.
+
+    model_registry is the authority on what may serve - not the presence of a
+    file. Both the scheduler and the Flask star-predictions page used to call
+    MarketModel.load() by filename alone, so retiring a model changed nothing:
+    scripts/retire_undiscriminating_models.py set is_active=0 on corners_125 for
+    a ROC AUC of 0.463 - worse than random - and it kept being written for every
+    fixture. Training also saved the artifact before recording the row, which is
+    how 32 files came to sit against 13 registry entries; "a file exists" has
+    never meant "this model was approved".
+
+    Returning None puts the market on the same path as one that was never
+    trained: the caller falls back to a labeled baseline or omits the market,
+    which is the honest answer.
+    """
+    if market_name not in _active_cache:
+        active = conn.execute(
+            "SELECT 1 FROM model_registry WHERE market=? AND is_active=1 LIMIT 1", (market_name,)
+        ).fetchone()
+        if active is None:
+            _active_cache[market_name] = None
+        else:
+            try:
+                _active_cache[market_name] = MarketModel.load(market_name)
+            except FileNotFoundError:
+                logger.warning("market %s is active in model_registry but its artifact is missing", market_name)
+                _active_cache[market_name] = None
+    return _active_cache[market_name]

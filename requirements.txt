@@ -8,5 +8,10 @@ scikit-learn==1.5.2
 numpy==2.1.3
 scipy==1.14.1
 PyYAML==6.0.2
+# Only ingestion/kaggle_import.py needs this, and it treats a missing import as
+# "dataset unavailable" and returns quietly - so leaving it uninstalled looked
+# exactly like a source with nothing to offer. It was absent from here while
+# being scheduled monthly.
+kagglehub==1.0.2
 pytest==8.3.3
 pytest-mock==3.14.0

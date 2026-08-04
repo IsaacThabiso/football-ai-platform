@@ -381,6 +381,27 @@ CREATE TABLE IF NOT EXISTS agent_runs (
     ran_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- One row per scheduled job execution, SUCCESS OR FAILURE.
+--
+-- agent_runs above carries job failures (written as agent='job:<id>'), and that
+-- asymmetry turned out to matter: recording only failures makes "this job has
+-- been succeeding quietly" and "this job has not run in five days" look
+-- identical. Four ingestion sources - Wikidata, Kaggle, OpenFootball and RSS -
+-- sat at zero rows for days behind exactly that blind spot, because nothing
+-- could answer "when did club_metadata last complete?".
+--
+-- finished_at is NULL while a job is in flight, which is also how the
+-- supervisor tells a job that is merely slow from one that is wedged.
+CREATE TABLE IF NOT EXISTS job_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
+    started_at TEXT NOT NULL DEFAULT (datetime('now')),
+    finished_at TEXT,
+    ok INTEGER,
+    duration_ms REAL,
+    detail TEXT
+);
+
 -- Small key/value scratchpad for resumable ingestion. The history backfill
 -- walks ~345 pages of provider results and must pick up where it stopped
 -- rather than re-fetching from the start on every scheduler cycle.
@@ -442,6 +463,10 @@ CREATE INDEX IF NOT EXISTS idx_odds_latest_price
     ON odds(match_id, bookmaker, market, selection, fetched_at DESC);
 CREATE INDEX IF NOT EXISTS idx_match_research_match ON match_research(match_id, kind);
 CREATE INDEX IF NOT EXISTS idx_agent_runs_match ON agent_runs(match_id, agent, ran_at DESC);
+-- "when did this job last succeed" is the freshness question job_self_check
+-- asks about all 27 jobs on every pass, so it seeks per job_id and takes the
+-- newest row rather than scanning the ledger.
+CREATE INDEX IF NOT EXISTS idx_job_runs_job_time ON job_runs(job_id, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_corners_match ON corners(match_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_match ON predictions(match_id);
 CREATE INDEX IF NOT EXISTS idx_predictions_market ON predictions(market);
@@ -451,11 +476,27 @@ CREATE INDEX IF NOT EXISTS idx_leagues_tier ON leagues(tier, is_active);
 """
 
 
+# How long a writer waits for the lock before giving up. Raised from 5s: there
+# are now four processes that can hold the SQLite writer - the scheduler's
+# default lane, its bulk lane, a manual scheduler/run_job.py run, and Flask -
+# and 5 seconds was not enough to survive a long bulk import. Measured: an
+# openfootball sync held the writer long enough that a concurrent club_metadata
+# run failed outright with "database is locked", throwing away work that had
+# already been fetched.
+#
+# Waiting is strictly better than failing here. Every writer in this codebase
+# holds the lock for a short, bounded transaction, so a long wait means
+# contention rather than deadlock - and the alternative is discarding data that
+# has already been paid for in provider quota (see agents/coordinator.py's
+# _write_with_retry, added after a lock discarded 21 fetched news findings).
+BUSY_TIMEOUT_MS = 30_000
+
+
 def get_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
-    conn = sqlite3.connect(str(db_path), timeout=5)
+    conn = sqlite3.connect(str(db_path), timeout=BUSY_TIMEOUT_MS / 1000)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
-    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 

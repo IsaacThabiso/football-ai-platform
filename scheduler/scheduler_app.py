@@ -3,173 +3,173 @@
 Running the scheduler in-process with Flask's dev-server reloader would spawn
 two competing BackgroundScheduler instances that double-fire every job, so
 this is always `python -m scheduler.scheduler_app`, never imported by app/.
+
+What runs, how often, on which lane and for how long is defined once in
+scheduler/job_table.py. This module only builds a scheduler from it and wraps
+each job so its start, finish and duration are recorded - see run_job() below.
 """
 
 import logging
+import os
 import sys
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from apscheduler.events import EVENT_JOB_ERROR, EVENT_JOB_EXECUTED
+from apscheduler.events import EVENT_JOB_ERROR
 from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.background import BackgroundScheduler
-from apscheduler.triggers.cron import CronTrigger
-from apscheduler.triggers.interval import IntervalTrigger
 
 import ingestion.providers  # noqa: F401 - registers every provider adapter
-from scheduler import jobs
+from scheduler import liveness
+from scheduler.job_table import BULK_LANE, DEFAULT_LANE, JOBS, QUEUE_BEAT, Job
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
 
-# Written by a SCHEDULED JOB, not by the main loop, and that distinction is the
-# whole point. Jobs run on a single-thread executor, so one hung job blocks every
-# other job while the main thread carries on sleeping quite happily. A heartbeat
-# from the main loop would therefore keep reporting "alive" through exactly the
-# failure that matters. Writing it from inside the executor means the file goes
-# stale the moment the queue stops draining, which is what scheduler/supervisor.py
-# watches for.
-HEARTBEAT_PATH = Path(__file__).resolve().parent.parent / "scheduler.heartbeat"
-HEARTBEAT_INTERVAL_MINUTES = 2
+# Published so the supervisor can find a scheduler it did not start. That
+# happens whenever a supervisor is killed outright: its child keeps running,
+# unwatched, and the replacement supervisor would otherwise start a SECOND
+# scheduler beside it - two schedulers double-firing all 26 jobs, which is the
+# failure this module's docstring warns about, reached from the other end.
+# Written with os.getpid() rather than the pid the supervisor's Popen returned,
+# because in this virtualenv Scripts/python.exe re-launches the base
+# interpreter, so those are two different processes and only this one is real.
+LOCK_PATH = Path(__file__).resolve().parent.parent / "scheduler.lock"
 
 
-def _write_heartbeat():
-    HEARTBEAT_PATH.write_text(str(time.time()), encoding="utf-8")
+def _record_start(job_id: str) -> int | None:
+    """Open a job_runs row. Returns its id, or None if the ledger is unwritable.
 
-
-def _on_job_event(event):
-    """APScheduler swallows job exceptions by default.
-
-    A job that throws on every cycle is then indistinguishable in the log from a
-    job that is simply quiet - which is how a broken ingest can run for hours
-    looking healthy. Errors are logged with the traceback and recorded in the
-    agent_runs ledger so the failure is queryable rather than only greppable.
+    A failure here must never stop the job from running: this is bookkeeping,
+    and losing a ledger row is a much smaller problem than skipping an ingest.
     """
-    if event.exception is None:
+    try:
+        from core.db import get_connection
+        conn = get_connection()
+        try:
+            cur = conn.execute("INSERT INTO job_runs (job_id) VALUES (?)", (job_id,))
+            conn.commit()
+            return cur.lastrowid
+        finally:
+            conn.close()
+    except Exception:
+        logger.exception("could not open a job_runs row for %s", job_id)
+        return None
+
+
+def _record_finish(row_id: int | None, ok: bool, duration_ms: float, detail: str | None) -> None:
+    if row_id is None:
         return
-    logger.error("job %s raised", event.job_id, exc_info=event.exception)
     try:
         from core.db import get_connection
         conn = get_connection()
         try:
             conn.execute(
-                "INSERT INTO agent_runs (agent, match_id, ok, reason, findings, ran_at) "
-                "VALUES (?, NULL, 0, ?, 0, datetime('now'))",
-                (f"job:{event.job_id}", str(event.exception)[:400]),
+                "UPDATE job_runs SET finished_at=datetime('now'), ok=?, duration_ms=?, detail=? WHERE id=?",
+                (int(ok), duration_ms, detail, row_id),
             )
             conn.commit()
         finally:
             conn.close()
     except Exception:
-        # Never let the failure reporter become a second failure - if the
-        # database is locked or the ledger is missing, the log line above is
-        # still on disk and the supervisor still sees the heartbeat.
-        logger.exception("could not record job failure for %s", event.job_id)
+        logger.exception("could not close the job_runs row for %s", row_id)
+
+
+def run_job(job: Job):
+    """Execute one job with liveness and ledger bookkeeping around it.
+
+    Wrapping the callable rather than listening for APScheduler events, because
+    an event listener only learns a job SUBMITTED (queued) or FINISHED - it
+    never sees the moment execution actually begins. The supervisor's whole
+    "has this job exceeded its budget" rule depends on a real start time, so it
+    has to be taken here, inside the executor thread.
+
+    Records both outcomes. agent_runs recorded only failures, which made "this
+    job has been succeeding quietly" indistinguishable from "this job has not
+    run in five days" - and four ingestion sources sat at zero rows for days
+    inside exactly that blind spot.
+    """
+    started = time.monotonic()
+    liveness.note_job_started(job.id, job.max_runtime)
+    row_id = _record_start(job.id)
+    try:
+        result = job.func()
+        _record_finish(row_id, True, (time.monotonic() - started) * 1000,
+                       None if result is None else str(result)[:400])
+        return result
+    except Exception as exc:
+        _record_finish(row_id, False, (time.monotonic() - started) * 1000,
+                       f"{type(exc).__name__}: {exc}"[:400])
+        raise
+    finally:
+        liveness.note_job_finished(job.id)
+
+
+def _on_job_error(event):
+    """APScheduler swallows job exceptions by default.
+
+    A job that throws on every cycle is then indistinguishable in the log from a
+    job that is simply quiet - which is how a broken ingest can run for hours
+    looking healthy. run_job() already records the failure in job_runs; this
+    adds the traceback, which the ledger's 400-character detail cannot hold.
+    """
+    if event.exception is None:
+        return
+    logger.error("job %s raised", event.job_id, exc_info=event.exception)
 
 
 def build_scheduler() -> BackgroundScheduler:
-    # A single worker thread: max_instances=1 below only stops one job from
-    # overlapping itself, not two DIFFERENT jobs from running concurrently in
-    # separate threads - which happened live (job_ingest_tier1_tier2_fixtures
-    # and job_ingest_corners both fired at the same instant) and crashed with
-    # "database is locked", since every job shares one SQLite writer. Jobs are
-    # individually quick enough that serializing them is the simpler fix versus
-    # per-call retry/backoff; misfire_grace_time below absorbs the resulting delay.
-    scheduler = BackgroundScheduler(timezone="UTC", executors={"default": ThreadPoolExecutor(1)})
+    # Two lanes, deliberately one thread each. Every job shares one SQLite
+    # writer, and running two at the same instant crashed live with "database is
+    # locked" (job_ingest_tier1_tier2_fixtures against job_ingest_corners), so
+    # unbounded concurrency is not on the table. But a single lane meant a
+    # 90-minute Kaggle download also blocked the 15-minute fixture sweep queued
+    # behind it. One lane for short frequent work, one for long network-bound
+    # work; see scheduler/job_table.py for which is which.
+    scheduler = BackgroundScheduler(
+        timezone="UTC",
+        executors={DEFAULT_LANE: ThreadPoolExecutor(1), BULK_LANE: ThreadPoolExecutor(1)},
+    )
+    # coalesce collapses a backlog of missed runs into one; misfire_grace_time
+    # allows a run five minutes late rather than dropping it.
     common = {"max_instances": 1, "coalesce": True, "misfire_grace_time": 300}
 
-    scheduler.add_job(jobs.job_ingest_tier1_tier2_fixtures, IntervalTrigger(minutes=15), id="tier1_fixtures", **common)
-    scheduler.add_job(jobs.job_rotate_tier3_tier4, IntervalTrigger(hours=1), id="tier3_4_rotation", **common)
-    scheduler.add_job(jobs.job_update_results, IntervalTrigger(minutes=30), id="update_results", **common)
-    scheduler.add_job(jobs.job_settle_predictions, IntervalTrigger(minutes=30), id="settle_predictions", **common)
-    scheduler.add_job(jobs.job_ingest_corners, IntervalTrigger(minutes=45), id="ingest_corners", **common)
-    # Was every 20 minutes - moved to once daily. oddsapi_io/odds_api_io were
-    # getting rate-limited on nearly every call at that cadence (confirmed live
-    # in scheduler2.log: dozens of consecutive key-rotation lines per cycle),
-    # burning through both the primary and fallback key's quota every day.
-    # Every 6 hours for the unmetered/underused providers. The previous single
-    # daily run was set when all four shared one job and the tightest quota
-    # dictated the pace; measured live, odds were 36 hours stale while
-    # odds_api_io's 2,000/day budget sat at 0%.
-    scheduler.add_job(jobs.job_ingest_odds, IntervalTrigger(hours=6), id="ingest_odds", **common)
-    scheduler.add_job(jobs.job_ingest_odds_metered, CronTrigger(hour=2, minute=0),
-                      id="ingest_odds_metered", **common)
-    # Every 6 hours rather than continuously: team news genuinely changes
-    # through the week (injuries, suspensions, lineup leaks), but each run
-    # spends real search/news quota, and research_ingestion skips fixtures
-    # already covered inside its TTL so repeat runs are cheap.
-    scheduler.add_job(jobs.job_ingest_match_research, IntervalTrigger(hours=6), id="ingest_research", **common)
-    scheduler.add_job(jobs.job_refresh_standings_tier1, CronTrigger(hour=4, minute=0), id="standings_tier1", **common)
-    scheduler.add_job(jobs.job_refresh_standings_tier2, CronTrigger(day_of_week="mon,thu", hour=5), id="standings_tier2", **common)
-    scheduler.add_job(jobs.job_run_standings_mismatch_scan, CronTrigger(hour=4, minute=30), id="mismatch_scan", **common)
-    # Every 3 hours rather than once at 03:00. This is the only feed for
-    # player_match_stats, which the goalscorer model needs, and it had a
-    # 304-match backlog it could never clear at one pass per day - especially
-    # since a single daily run competed with whatever quota the fixture sweeps
-    # had already spent. Each pass is bounded, so the extra runs just work
-    # through the backlog whenever budget is available.
-    scheduler.add_job(jobs.job_ingest_squads_and_player_stats, IntervalTrigger(hours=3), id="squads_player_stats", **common)
-    # Lineup/availability news goes stale fast and only matters near kickoff,
-    # so this runs more often than the general research sweep but is capped
-    # per pass so it can't drain search quota.
-    scheduler.add_job(jobs.job_run_agents, IntervalTrigger(hours=4), id="run_agents", **common)
-    # Hourly, bounded per run. History is what the models actually lack, and the
-    # provider has ~69,000 finished events against the 17,616 we started with,
-    # so this keeps closing that gap between retrains without a long blocking pass.
-    scheduler.add_job(jobs.job_backfill_history, IntervalTrigger(hours=1), id="backfill_history", **common)
-    scheduler.add_job(jobs.job_generate_predictions, IntervalTrigger(minutes=30), id="generate_predictions", **common)
-    scheduler.add_job(jobs.job_retrain_models, CronTrigger(day_of_week="sun", hour=3), id="retrain_models", **common)
-    scheduler.add_job(jobs.job_test_provider_health, CronTrigger(hour=1), id="provider_health", **common)
-    scheduler.add_job(jobs.job_prune_logs, CronTrigger(day_of_week="sun", hour=2), id="prune_logs", **common)
-    # Weekly: football-data.co.uk publishes a few times a week, and a finished
-    # season's file never changes again - only the season in progress is
-    # re-downloaded, everything else is served from the on-disk cache.
-    scheduler.add_job(jobs.job_refresh_football_data, CronTrigger(day_of_week="tue", hour=6),
-                      id="refresh_football_data", **common)
-    # Liveness, and the cheapest job here by a wide margin. Queued behind
-    # everything else on the same single-thread executor, so if any job hangs
-    # this stops writing and the supervisor notices.
-    scheduler.add_job(_write_heartbeat, IntervalTrigger(minutes=HEARTBEAT_INTERVAL_MINUTES),
-                      id="heartbeat", **common)
-    scheduler.add_job(jobs.job_self_check, IntervalTrigger(hours=6), id="self_check", **common)
-    # Wikidata is keyless and each pass is bounded, but stadium capacity and
-    # coordinates change on a scale of years, so daily is already generous.
-    scheduler.add_job(jobs.job_refresh_club_metadata, CronTrigger(hour=3, minute=30),
-                      id="club_metadata", **common)
-    # Monthly - a 213MB download, and squad valuations move on a transfer-window
-    # timescale rather than a weekly one.
-    scheduler.add_job(jobs.job_refresh_kaggle_datasets, CronTrigger(day=1, hour=5),
-                      id="kaggle_datasets", **common)
-    scheduler.add_job(jobs.job_sync_openfootball, CronTrigger(day_of_week="wed", hour=6),
-                      id="openfootball", **common)
-    # Daily, after settlement has had a full cycle to score yesterday's matches.
-    scheduler.add_job(jobs.job_audit_models, CronTrigger(hour=7, minute=15),
-                      id="audit_models", **common)
-    # Every 6 hours. The plain date sweep runs every 15 minutes and covers most
-    # of this; the gap-driven pass is for leagues that sweep never reaches, so
-    # it needs to be regular but not frequent.
-    scheduler.add_job(jobs.job_discover_fixtures, IntervalTrigger(hours=6),
-                      id="discover_fixtures", **common)
+    for job in (*JOBS, QUEUE_BEAT):
+        scheduler.add_job(run_job, job.trigger, args=[job], id=job.id,
+                          executor=job.lane, **common)
     return scheduler
 
 
 def main():
+    LOCK_PATH.write_text(str(os.getpid()), encoding="utf-8")
     scheduler = build_scheduler()
-    scheduler.add_listener(_on_job_event, EVENT_JOB_ERROR | EVENT_JOB_EXECUTED)
+    scheduler.add_listener(_on_job_error, EVENT_JOB_ERROR)
     scheduler.start()
-    # Written before the first scheduled run so a supervisor starting alongside
-    # us does not read a stale file from the previous process and immediately
-    # decide this one is already hung.
-    _write_heartbeat()
-    logger.info("Scheduler started with %d jobs. Ctrl+C to stop.", len(scheduler.get_jobs()))
+    # This process, and only this process, owns the liveness file - a manual
+    # scheduler/run_job.py run must not overwrite the scheduler's report with
+    # its own. Written once before the first scheduled run so a supervisor
+    # starting alongside us does not read a stale file from the previous
+    # process and immediately decide this one is already hung.
+    liveness.publish_from_this_process()
+    liveness.write_process_alive()
+    logger.info("Scheduler started with %d jobs (%d on the bulk lane). Ctrl+C to stop.",
+                len(scheduler.get_jobs()), sum(1 for j in JOBS if j.lane == BULK_LANE))
     try:
+        # The main thread's only responsibility. It does no work, so if this
+        # stops ticking the process itself is dead or frozen - which is a
+        # different failure from a stuck queue, and the supervisor treats it as
+        # one. See scheduler/liveness.py.
         while True:
-            time.sleep(60)
+            time.sleep(liveness.PROCESS_ALIVE_INTERVAL_SECONDS)
+            liveness.write_process_alive()
     except (KeyboardInterrupt, SystemExit):
         logger.info("Shutting down scheduler...")
         scheduler.shutdown()
+    finally:
+        if LOCK_PATH.exists() and LOCK_PATH.read_text(encoding="utf-8").strip() == str(os.getpid()):
+            LOCK_PATH.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

@@ -83,24 +83,27 @@ def providers():
     )
 
 
-_JOB_NAMES = {
-    "tier1_fixtures": "job_ingest_tier1_tier2_fixtures", "tier3_4_rotation": "job_rotate_tier3_tier4",
-    "update_results": "job_update_results", "settle_predictions": "job_settle_predictions",
-    "ingest_corners": "job_ingest_corners", "ingest_odds": "job_ingest_odds",
-    "standings_tier1": "job_refresh_standings_tier1", "mismatch_scan": "job_run_standings_mismatch_scan",
-    "squads_player_stats": "job_ingest_squads_and_player_stats", "generate_predictions": "job_generate_predictions",
-    "retrain_models": "job_retrain_models",
-}
-
-
 @bp.route("/trigger/<job_name>", methods=["POST"])
 def trigger(job_name: str):
-    if job_name not in _JOB_NAMES:
-        return jsonify({"error": f"unknown job {job_name!r}"}), 404
+    """Fire one scheduled job by hand.
 
+    Dispatches against scheduler/job_table.py rather than a hardcoded name map
+    of its own. The old map listed 11 of the 26 jobs and mapped route names to
+    function names by hand, so every job added since was untriggerable from
+    here and nobody would have noticed. Running through run_job() also means a
+    manually triggered job is recorded in job_runs exactly like a scheduled
+    one - otherwise triggering something by hand would leave the freshness
+    check still reporting it as never having run.
+    """
     import ingestion.providers  # noqa: F401
-    from scheduler import jobs
+    from scheduler import job_table
+    from scheduler.scheduler_app import run_job
 
-    func = getattr(jobs, _JOB_NAMES[job_name])
-    threading.Thread(target=func, daemon=True).start()
+    try:
+        job = job_table.get(job_name)
+    except KeyError:
+        return jsonify({"error": f"unknown job {job_name!r}",
+                        "known": sorted(job_table.BY_ID)}), 404
+
+    threading.Thread(target=run_job, args=(job,), daemon=True).start()
     return jsonify({"status": "triggered", "job": job_name})
