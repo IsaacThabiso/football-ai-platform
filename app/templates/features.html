@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+{% block title %}Model Inputs - Football AI{% endblock %}
+{% block content %}
+<style>
+  .bar { background: var(--border); border-radius: 3px; height: 6px; overflow: hidden; min-width: 90px; }
+  .bar > span { display: block; height: 100%; background: var(--accent); }
+  .bar.thin > span { background: var(--warn); }
+  .bar.empty > span { background: var(--bad); }
+  .feat { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.74rem;
+          background: rgba(127,127,127,0.12); border-radius: 3px; padding: 0.08rem 0.32rem;
+          display: inline-block; margin: 0.1rem 0.12rem; }
+  .src-head { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+  .src-head h3 { margin: 0 0 0.2rem 0; }
+  .kind { font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.06em; }
+  .prov { font-size: 0.8rem; }
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+</style>
+
+<h1>Model Inputs</h1>
+<p class="muted">
+  Every one of the {{ report.n_features }} numbers the models see, grouped by where it comes from.
+  Coverage is measured against the {{ '{:,}'.format(report.total_finished) }} finished matches
+  on file &mdash; nothing on this page is hardcoded.
+</p>
+<p class="muted" style="font-size:0.78rem">
+  Measured {{ report.measured_at }} in {{ report.took_seconds }}s, then cached for 10 minutes &mdash;
+  the sweep aggregates every odds and match row, so serving it per request would compete with the
+  scheduler for the same database.
+</p>
+
+{% if report.unmapped %}
+<div class="card">
+  <strong class="badge bad">Untraced inputs</strong>
+  <p class="muted">These features are fed to the models but no source claims them:
+    {% for f in report.unmapped %}<span class="feat">{{ f }}</span>{% endfor %}</p>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="src-head">
+    <div>
+      <h3>Odds coverage on fixtures we actually predict</h3>
+      <p class="muted" style="margin:0">
+        Market odds are the strongest single input the models have (+0.062 AUC on home_win).
+        Historical coverage is broad, but a prediction can only use a price that exists
+        <em>now</em> &mdash; so this, not the odds row below, is the number that limits live accuracy.
+      </p>
+    </div>
+    <div class="num">
+      <span class="badge {{ 'good' if upcoming_odds_pct >= 0.5 else ('warn' if upcoming_odds_pct >= 0.15 else 'bad') }}">
+        {{ upcoming_with_odds }} / {{ upcoming }}
+      </span>
+      <div class="muted" style="font-size:0.75rem">{{ '%.0f'|format(upcoming_odds_pct * 100) }}% of the next 14 days</div>
+    </div>
+  </div>
+</div>
+
+{% for row in report.rows %}
+<div class="card">
+  <div class="src-head">
+    <div>
+      <h3>{{ row.source.label }}</h3>
+      <div class="muted kind">{{ row.source.kind }} &middot; <code>{{ row.source.table }}</code>
+        &middot; {{ row.n_features }} feature{{ '' if row.n_features == 1 else 's' }}</div>
+    </div>
+    <div class="num">
+      {% if row.error %}
+        <span class="badge bad">query failed</span>
+      {% elif row.pct is not none %}
+        <strong>{{ '{:,}'.format(row.covered) }}</strong>
+        <span class="muted">/ {{ '{:,}'.format(report.total_finished) }}</span>
+        <div class="bar {{ 'empty' if row.pct == 0 else ('thin' if row.pct < 0.5 else '') }}"
+             title="{{ '%.1f'|format(row.pct * 100) }}%">
+          <span style="width: {{ '%.1f'|format([row.pct * 100, 100]|min) }}%"></span>
+        </div>
+        <div class="muted" style="font-size:0.75rem">{{ '%.0f'|format(row.pct * 100) }}% of finished matches</div>
+      {% else %}
+        <strong>{{ '{:,}'.format(row.covered) }}</strong>
+        <div class="muted" style="font-size:0.75rem">leagues</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <p class="muted" style="font-size:0.85rem">{{ row.source.why }}</p>
+
+  {% if row.error %}
+    <p class="muted"><span class="badge bad">error</span> {{ row.error }}</p>
+  {% endif %}
+
+  {% if row.providers %}
+  <p class="prov">
+    <span class="muted">Supplied by:</span>
+    {% for p in row.providers %}
+      <span class="badge {{ 'good' if p.share >= 0.5 else '' }}">{{ p.name }}
+        {{ '%.0f'|format(p.share * 100) }}%</span>
+    {% endfor %}
+  </p>
+  {% endif %}
+
+  <div>{% for f in row.source.features %}<span class="feat">{{ f }}</span>{% endfor %}</div>
+</div>
+{% endfor %}
+
+<h2>Models currently serving</h2>
+<p class="muted">
+  Only a model marked active in <code>model_registry</code> may serve &mdash; a file on disk is not
+  enough. ROC AUC is measured on the most recent held-out slice, ascending by date; 0.50 is a coin flip.
+</p>
+{% if active_models %}
+<table>
+  <thead><tr><th>Market</th><th class="num">Training rows</th><th class="num">ROC AUC</th><th>Trained</th></tr></thead>
+  <tbody>
+    {% for m in active_models %}
+    <tr>
+      <td><code>{{ m.market }}</code></td>
+      <td class="num">{{ '{:,}'.format(m.n_train or 0) }}</td>
+      <td class="num">
+        {% if m.roc_auc %}
+        <span class="badge {{ 'good' if m.roc_auc >= 0.60 else ('warn' if m.roc_auc >= 0.54 else 'bad') }}">
+          {{ '%.3f'|format(m.roc_auc) }}</span>
+        {% else %}<span class="muted">-</span>{% endif %}
+      </td>
+      <td class="muted">{{ m.trained_at[:16] }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}
+<div class="empty-state"><p><strong>No active models.</strong></p></div>
+{% endif %}
+{% endblock %}

@@ -15,6 +15,7 @@ def create_app() -> Flask:
     from app.routes.admin import bp as admin_bp
     from app.routes.api import bp as api_bp
     from app.routes.dashboard import bp as dashboard_bp
+    from app.routes.features import bp as features_bp
     from app.routes.goalscorers import bp as goalscorers_bp
     from app.routes.leagues import bp as leagues_bp
     from app.routes.mismatches import bp as mismatches_bp
@@ -28,8 +29,14 @@ def create_app() -> Flask:
     app.register_blueprint(goalscorers_bp)
     app.register_blueprint(mismatches_bp)
     app.register_blueprint(leagues_bp)
+    app.register_blueprint(features_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(star_predictions_bp)
     app.register_blueprint(api_bp)
+
+    # Kicked off in the background so the first visitor to /features does not
+    # wait ~53 seconds for aggregates over every odds and match row.
+    from app.routes.features import warm_cache
+    warm_cache()
 
     return app

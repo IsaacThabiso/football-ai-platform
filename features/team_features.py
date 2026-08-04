@@ -20,16 +20,25 @@ def _get_team_matches(conn: sqlite3.Connection, team_id: int, before_date: str, 
     # home_team_id/away_team_id - the OR form makes SQLite pick idx_matches_status_date
     # and scan every match before `before_date` rather than seeking this team's
     # rows directly, which gets progressively slower as history accumulates.
+    # home_score_ht/away_score_ht ride along on the query that was already being
+    # run. 176,353 finished matches carry them and no feature read them, so
+    # fh_over_05/fh_over_15/sh_over_05/sh_over_15 were trained AND served on
+    # full-time form alone - the same defect as corners being predicted from
+    # goals form, left in place for the half-time markets.
     return conn.execute(
         """
-        SELECT id, match_date, home_team_id, away_team_id, home_score, away_score FROM (
-            SELECT id, match_date, home_team_id, away_team_id, home_score, away_score
+        SELECT id, match_date, home_team_id, away_team_id, home_score, away_score,
+               home_score_ht, away_score_ht FROM (
+            SELECT id, match_date, home_team_id, away_team_id, home_score, away_score,
+                   home_score_ht, away_score_ht
             FROM matches WHERE home_team_id=? AND status='FINISHED' AND match_date < ?
             ORDER BY match_date DESC LIMIT ?
         )
         UNION ALL
-        SELECT id, match_date, home_team_id, away_team_id, home_score, away_score FROM (
-            SELECT id, match_date, home_team_id, away_team_id, home_score, away_score
+        SELECT id, match_date, home_team_id, away_team_id, home_score, away_score,
+               home_score_ht, away_score_ht FROM (
+            SELECT id, match_date, home_team_id, away_team_id, home_score, away_score,
+                   home_score_ht, away_score_ht
             FROM matches WHERE away_team_id=? AND status='FINISHED' AND match_date < ?
             ORDER BY match_date DESC LIMIT ?
         )
@@ -57,7 +66,8 @@ def _team_stat_rates(conn: sqlite3.Connection, team_id: int, recent_matches: lis
     match_stats and a unique index on corners instead.
     """
     empty = {"corners_for": None, "corners_against": None, "corner_matches": 0,
-             "cards_for": None, "fouls_for": None, "card_matches": 0}
+             "cards_for": None, "fouls_for": None, "card_matches": 0,
+             "shots_for": None, "sot_for": None, "sot_ratio": None, "reds_for": None}
     ids = [r["id"] for r in recent_matches]
     if not ids:
         return empty
@@ -73,26 +83,50 @@ def _team_stat_rates(conn: sqlite3.Connection, team_id: int, recent_matches: lis
         corners_for.append(row["home_corners"] if home else row["away_corners"])
         corners_against.append(row["away_corners"] if home else row["home_corners"])
 
-    cards_for, fouls_for = [], []
+    # Shots and red cards come off the SAME row this query already reads.
+    # match_stats has carried shots/shots_on_target for 117,234 matches and
+    # possession for more, and not one feature touched them - the trainer even
+    # selected the columns into every card-market training row and then threw
+    # them away. Shots on target are the best available proxy for chance
+    # creation, which is upstream of every goals market here.
+    cards_for, fouls_for, reds_for, shots_for, sot_for = [], [], [], [], []
     for row in conn.execute(
-        f"SELECT match_id, yellow_cards_home, yellow_cards_away, fouls_home, fouls_away "
+        f"SELECT match_id, yellow_cards_home, yellow_cards_away, fouls_home, fouls_away, "
+        f"red_cards_home, red_cards_away, shots_home, shots_away, "
+        f"shots_on_target_home, shots_on_target_away "
         f"FROM match_stats WHERE match_id IN ({marks})", ids
     ):
         home = was_home.get(row["match_id"], True)
-        yellow = row["yellow_cards_home"] if home else row["yellow_cards_away"]
-        fouls = row["fouls_home"] if home else row["fouls_away"]
+        pick = lambda h, a: row[h] if home else row[a]  # noqa: E731
+        yellow, fouls = pick("yellow_cards_home", "yellow_cards_away"), pick("fouls_home", "fouls_away")
+        red = pick("red_cards_home", "red_cards_away")
+        shots, sot = pick("shots_home", "shots_away"), pick("shots_on_target_home", "shots_on_target_away")
         if yellow is not None:
             cards_for.append(yellow)
         if fouls is not None:
             fouls_for.append(fouls)
+        if red is not None:
+            reds_for.append(red)
+        if shots is not None:
+            shots_for.append(shots)
+        if sot is not None:
+            sot_for.append(sot)
 
+    mean = lambda xs: sum(xs) / len(xs) if xs else None  # noqa: E731
     return {
-        "corners_for": sum(corners_for) / len(corners_for) if corners_for else None,
-        "corners_against": sum(corners_against) / len(corners_against) if corners_against else None,
+        "corners_for": mean(corners_for),
+        "corners_against": mean(corners_against),
         "corner_matches": len(corners_for),
-        "cards_for": sum(cards_for) / len(cards_for) if cards_for else None,
-        "fouls_for": sum(fouls_for) / len(fouls_for) if fouls_for else None,
+        "cards_for": mean(cards_for),
+        "fouls_for": mean(fouls_for),
         "card_matches": len(cards_for),
+        "shots_for": mean(shots_for),
+        "sot_for": mean(sot_for),
+        # Accuracy, not volume: two sides can take 14 shots each and be nowhere
+        # near the same threat. Guarded against a zero denominator rather than
+        # assumed non-zero - a side can genuinely register no shots in a match.
+        "sot_ratio": (sum(sot_for) / sum(shots_for)) if shots_for and sum(shots_for) else None,
+        "reds_for": mean(reds_for),
     }
 
 
@@ -152,7 +186,17 @@ def _team_perspective(rows: list, team_id: int) -> list[dict]:
         if scored is None or conceded is None:
             continue
         points = 3 if scored > conceded else (1 if scored == conceded else 0)
-        out.append({"scored": scored, "conceded": conceded, "points": points, "date": r["match_date"]})
+        # Half-time is carried as None where the source did not supply it, and
+        # stays None rather than becoming 0 - a match with no recorded half-time
+        # score is not a match that was goalless at the break.
+        ht_home, ht_away = r["home_score_ht"], r["away_score_ht"]
+        if ht_home is None or ht_away is None:
+            ht_scored = ht_conceded = None
+        else:
+            ht_scored = ht_home if is_home else ht_away
+            ht_conceded = ht_away if is_home else ht_home
+        out.append({"scored": scored, "conceded": conceded, "points": points, "date": r["match_date"],
+                    "ht_scored": ht_scored, "ht_conceded": ht_conceded})
     return out
 
 
@@ -165,6 +209,12 @@ def _rolling_stats(perspective_rows: list[dict], n: int) -> dict | None:
     totals = [s + c for s, c in zip(scored, conceded)]
     points = [r["points"] for r in subset]
     count = len(subset)
+    # Half-time form, over whichever of the subset actually carries it. A team
+    # whose recent matches have no half-time data reports None and the caller
+    # substitutes the league environment, exactly as it does for corners.
+    ht_rows = [r for r in subset if r["ht_scored"] is not None]
+    ht_totals = [r["ht_scored"] + r["ht_conceded"] for r in ht_rows]
+    full_of_ht = [r["scored"] + r["conceded"] for r in ht_rows]
     return {
         "goals_scored_avg": sum(scored) / count,
         "goals_scored_max": max(scored),
@@ -177,6 +227,15 @@ def _rolling_stats(perspective_rows: list[dict], n: int) -> dict | None:
         "largest_margin": max(abs(s - c) for s, c in zip(scored, conceded)),
         "over_25_streak": sum(1 for t in totals if t >= 3) / count,
         "btts_streak": sum(1 for r in subset if r["scored"] >= 1 and r["conceded"] >= 1) / count,
+        # First-half goals in this team's matches, how often the first half was
+        # scored in at all, and what share of the match total arrives before the
+        # break - a side that plays cagey first halves is a different fh_over_05
+        # proposition from one with the same full-time average that starts fast.
+        "ht_goals_avg": sum(ht_totals) / len(ht_totals) if ht_totals else None,
+        "ht_over_05_streak": (sum(1 for t in ht_totals if t >= 1) / len(ht_totals)) if ht_totals else None,
+        "ht_goal_share": (sum(ht_totals) / sum(full_of_ht)) if sum(full_of_ht) else None,
+        "sh_goals_avg": ((sum(full_of_ht) - sum(ht_totals)) / len(ht_totals)) if ht_totals else None,
+        "ht_matches": len(ht_rows),
     }
 
 
@@ -202,6 +261,57 @@ def _rest_days(perspective_rows: list[dict], match_date: str) -> float:
         return 7.0
 
 
+_REFEREE_CACHE: dict[tuple, dict] = {}
+
+# Below this many prior matches a referee's average is noise, and a confident
+# wrong number is worse than an honest league default.
+_MIN_REFEREE_MATCHES = 10
+
+
+def _referee_tendency(conn: sqlite3.Connection, referee: str | None, before_date: str, env: dict) -> dict:
+    """How card-happy this official is, over matches BEFORE this one.
+
+    matches.referee is populated for 63,892 matches and no feature read it, even
+    though agents/referee_agent.py had already measured a 3.9x spread in
+    cards-per-match across 286 officials. That is a large, directly causal input
+    to cards_25/35/45 and red_card, all four of which were being predicted with
+    no referee signal whatsoever.
+
+    Strictly date-bounded, like every other window in this module. A career
+    average would be cheaper and would cache on the referee alone, but it would
+    fold matches from AFTER the target fixture into its own features - textbook
+    look-ahead leakage, and it would inflate the held-out AUC of exactly the
+    markets this is meant to improve.
+
+    Cached per (referee, month) on the same reasoning as _league_environment_rates:
+    a referee's disciplinary tendency does not move measurably inside a month,
+    and recomputing per match is the mistake this module has already documented
+    twice - it took a full corpus build to nearly 13 hours. Needs
+    idx_matches_referee to seek rather than scan 216k rows per miss.
+    """
+    unknown = {"referee_cards_avg": env["league_avg_cards_per_team"] * 2,
+               "referee_reds_avg": 0.15, "referee_matches": 0, "has_referee": 0}
+    if not referee:
+        return unknown
+    cache_key = (referee, before_date[:7])
+    if cache_key in _REFEREE_CACHE:
+        return _REFEREE_CACHE[cache_key]
+    row = conn.execute(
+        "SELECT AVG(s.yellow_cards_home + s.yellow_cards_away) AS cards, "
+        "       AVG(s.red_cards_home + s.red_cards_away) AS reds, COUNT(*) AS n "
+        "FROM matches m JOIN match_stats s ON s.match_id = m.id "
+        "WHERE m.referee = ? AND m.match_date < ? AND s.yellow_cards_home IS NOT NULL",
+        (referee, before_date),
+    ).fetchone()
+    if not row or not row["n"] or row["n"] < _MIN_REFEREE_MATCHES:
+        _REFEREE_CACHE[cache_key] = unknown
+        return unknown
+    result = {"referee_cards_avg": row["cards"], "referee_reds_avg": row["reds"] or 0.0,
+              "referee_matches": row["n"], "has_referee": 1}
+    _REFEREE_CACHE[cache_key] = result
+    return result
+
+
 _ENV_CACHE: dict[tuple, dict] = {}
 
 
@@ -218,6 +328,10 @@ def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, b
         "league_pct_combined_7plus": 0.06, "league_avg_goals_conceded": 1.4,
         "league_avg_corners_per_team": 5.2, "league_avg_cards_per_team": 1.7,
         "league_avg_fouls_per_team": 12.0,
+        # ~45% of a match's goals arrive before the break, league-independent
+        # enough to be a reasonable default where half-time data is thin.
+        "league_avg_ht_goals": 1.2, "league_avg_shots_per_team": 12.5,
+        "league_avg_sot_per_team": 4.4,
     }
     if league_id is None:
         return defaults
@@ -228,7 +342,8 @@ def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, b
     if cache_key in _ENV_CACHE:
         return _ENV_CACHE[cache_key]
     rows = conn.execute(
-        "SELECT home_score, away_score FROM matches WHERE league_id=? AND status='FINISHED' "
+        "SELECT home_score, away_score, home_score_ht, away_score_ht FROM matches "
+        "WHERE league_id=? AND status='FINISHED' "
         "AND match_date < ? AND home_score IS NOT NULL ORDER BY match_date DESC LIMIT ?",
         (league_id, before_date, limit),
     ).fetchall()
@@ -237,6 +352,7 @@ def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, b
         return defaults
     n = len(rows)
     team5, team7, combined7, conceded_sum = 0, 0, 0, 0
+    ht_totals = []
     for r in rows:
         h, a = r["home_score"], r["away_score"]
         if max(h, a) >= 5:
@@ -246,6 +362,10 @@ def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, b
         if h + a >= 7:
             combined7 += 1
         conceded_sum += h + a
+        # Rides along on the query already being run, same as everything else
+        # in this loop.
+        if r["home_score_ht"] is not None and r["away_score_ht"] is not None:
+            ht_totals.append(r["home_score_ht"] + r["away_score_ht"])
     # Corner and card environments come from their own query: they cover far
     # fewer matches than goals do, so folding them into the loop above would
     # mean either dropping goal rows that lack stats or reporting a rate over a
@@ -267,9 +387,12 @@ def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, b
     card_env = conn.execute(
         """
         SELECT AVG(cards) / 2.0 AS cards_per_team, AVG(fouls) / 2.0 AS fouls_per_team,
+               AVG(shots) / 2.0 AS shots_per_team, AVG(sot) / 2.0 AS sot_per_team,
                COUNT(*) AS n FROM (
             SELECT s.yellow_cards_home + s.yellow_cards_away AS cards,
-                   s.fouls_home + s.fouls_away AS fouls
+                   s.fouls_home + s.fouls_away AS fouls,
+                   s.shots_home + s.shots_away AS shots,
+                   s.shots_on_target_home + s.shots_on_target_away AS sot
             FROM matches m JOIN match_stats s ON s.match_id = m.id
             WHERE m.league_id = ? AND m.match_date < ? AND s.yellow_cards_home IS NOT NULL
             ORDER BY m.match_date DESC LIMIT ?
@@ -289,6 +412,17 @@ def _league_environment_rates(conn: sqlite3.Connection, league_id: int | None, b
         "league_avg_fouls_per_team": (
             card_env["fouls_per_team"] if card_env and card_env["n"] >= 20
             else defaults["league_avg_fouls_per_team"]),
+        "league_avg_ht_goals": (
+            sum(ht_totals) / len(ht_totals) if len(ht_totals) >= 20
+            else defaults["league_avg_ht_goals"]),
+        "league_avg_shots_per_team": (
+            card_env["shots_per_team"] if card_env and card_env["n"] >= 20
+            and card_env["shots_per_team"] is not None
+            else defaults["league_avg_shots_per_team"]),
+        "league_avg_sot_per_team": (
+            card_env["sot_per_team"] if card_env and card_env["n"] >= 20
+            and card_env["sot_per_team"] is not None
+            else defaults["league_avg_sot_per_team"]),
     }
     _ENV_CACHE[cache_key] = result
     return result
@@ -399,7 +533,8 @@ def match_history_depth(conn: sqlite3.Connection, match_id: int) -> dict:
 
 def build_match_features(conn: sqlite3.Connection, match_id: int) -> dict:
     match = conn.execute(
-        "SELECT league_id, home_team_id, away_team_id, match_date FROM matches WHERE id=?", (match_id,)
+        "SELECT league_id, home_team_id, away_team_id, match_date, referee "
+        "FROM matches WHERE id=?", (match_id,)
     ).fetchone()
     if match is None:
         raise ValueError(f"match {match_id} not found")
@@ -416,6 +551,8 @@ def build_match_features(conn: sqlite3.Connection, match_id: int) -> dict:
             "goals_conceded_avg": env["league_avg_goals_conceded"] / 2, "goals_conceded_max": 2,
             "total_goals_avg": env["league_avg_goals_conceded"], "points_per_game": 1.2,
             "goal_difference_avg": 0.0, "largest_margin": 1, "over_25_streak": 0.5, "btts_streak": 0.5,
+            "ht_goals_avg": None, "ht_over_05_streak": None, "ht_goal_share": None,
+            "sh_goals_avg": None, "ht_matches": 0,
         }
         stats10 = _rolling_stats(persp, 10) or stats5
 
@@ -437,9 +574,26 @@ def build_match_features(conn: sqlite3.Connection, match_id: int) -> dict:
         features[f"{side}_form_trend_points"] = _form_trend(persp)
         features[f"{side}_rest_days"] = _rest_days(persp, match_date)
 
+        # Half-time form, league-average fallback on the same reasoning as
+        # corners below: a team whose recent matches carry no half-time score
+        # has not been observed playing goalless first halves.
+        features[f"{side}_ht_goals_avg"] = (
+            stats10["ht_goals_avg"] if stats10["ht_goals_avg"] is not None else env["league_avg_ht_goals"])
+        features[f"{side}_ht_over_05_streak"] = (
+            stats10["ht_over_05_streak"] if stats10["ht_over_05_streak"] is not None else 0.6)
+        features[f"{side}_ht_goal_share"] = (
+            stats10["ht_goal_share"] if stats10["ht_goal_share"] is not None else 0.45)
+        features[f"{side}_sh_goals_avg"] = (
+            stats10["sh_goals_avg"] if stats10["sh_goals_avg"] is not None
+            else env["league_avg_goals_conceded"] - env["league_avg_ht_goals"] / 2)
+        features[f"{side}_ht_matches"] = stats10["ht_matches"]
+
+        # Rank and season points-per-game are kept in the internal namespace:
+        # rank_gap and has_standings below are what reach the model, and the
+        # per-side values were being computed on every match and then dropped
+        # because they are not in FEATURE_COLUMNS.
         rank_info = _standings_rank(conn, league_id, team_id, match_date)
-        features[f"{side}_table_rank"] = rank_info["rank"]
-        features[f"{side}_points_per_game_season"] = rank_info["points_per_game_season"]
+        features[f"_{side}_table_rank"] = rank_info["rank"]
         features[f"_{side}_table_size"] = rank_info["table_size"]
 
         # League-average fallbacks rather than zero: a team with no corner
@@ -456,6 +610,15 @@ def build_match_features(conn: sqlite3.Connection, match_id: int) -> dict:
         features[f"{side}_fouls_for_avg"] = (
             rates["fouls_for"] if rates["fouls_for"] is not None else env["league_avg_fouls_per_team"])
         features[f"{side}_card_matches"] = rates["card_matches"]
+        features[f"{side}_shots_for_avg"] = (
+            rates["shots_for"] if rates["shots_for"] is not None else env["league_avg_shots_per_team"])
+        features[f"{side}_sot_for_avg"] = (
+            rates["sot_for"] if rates["sot_for"] is not None else env["league_avg_sot_per_team"])
+        features[f"{side}_sot_ratio"] = (
+            rates["sot_ratio"] if rates["sot_ratio"] is not None
+            else env["league_avg_sot_per_team"] / env["league_avg_shots_per_team"])
+        features[f"{side}_reds_for_avg"] = (
+            rates["reds_for"] if rates["reds_for"] is not None else 0.075)
 
     # Market-implied probabilities. None where the match has no priced odds;
     # the neutral substitutes below are paired with has_market_odds so the model
@@ -472,8 +635,8 @@ def build_match_features(conn: sqlite3.Connection, match_id: int) -> dict:
     features["total_goals_avg_combined"] = (features["home_total_goals_avg_5"] + features["away_total_goals_avg_5"]) / 2
     features["form_differential"] = features["home_form_trend_points"] - features["away_form_trend_points"]
 
-    if features["home_table_rank"] is not None and features["away_table_rank"] is not None:
-        features["rank_gap"] = abs(features["home_table_rank"] - features["away_table_rank"])
+    if features["_home_table_rank"] is not None and features["_away_table_rank"] is not None:
+        features["rank_gap"] = abs(features["_home_table_rank"] - features["_away_table_rank"])
         features["has_standings"] = 1
     else:
         # Neutral imputation (0, not None) so this is always a valid sklearn
@@ -481,8 +644,12 @@ def build_match_features(conn: sqlite3.Connection, match_id: int) -> dict:
         # or just a filled-in default for a league with no standings yet.
         features["rank_gap"] = 0
         features["has_standings"] = 0
-    features["home_table_rank"] = features["home_table_rank"] or 0
-    features["away_table_rank"] = features["away_table_rank"] or 0
+
+    # The official, where one is appointed. Upcoming fixtures rarely carry a
+    # referee (only football-data.co.uk supplies them, and only historically),
+    # so has_referee tells the model whether the tendency below is measured or
+    # a league default - the same shape as has_market_odds and has_standings.
+    features.update(_referee_tendency(conn, match["referee"], match_date, env))
 
     features.update({f"league_{k}" if not k.startswith("league_") else k: v for k, v in env.items()})
 
@@ -512,6 +679,26 @@ FEATURE_COLUMNS = [
     "home_cards_for_avg", "home_fouls_for_avg", "home_card_matches",
     "away_cards_for_avg", "away_fouls_for_avg", "away_card_matches",
     "league_avg_corners_per_team", "league_avg_cards_per_team", "league_avg_fouls_per_team",
+    # Shots and shots on target, from match_stats. 117,234 matches carried these
+    # and nothing read them - the trainer even selected the columns into every
+    # card-market training row and discarded them. Shot volume and accuracy are
+    # the closest thing here to a chance-creation measure, which sits upstream of
+    # every goals market.
+    "home_shots_for_avg", "home_sot_for_avg", "home_sot_ratio", "home_reds_for_avg",
+    "away_shots_for_avg", "away_sot_for_avg", "away_sot_ratio", "away_reds_for_avg",
+    "league_avg_shots_per_team", "league_avg_sot_per_team",
+    # Half-time form. 176,353 matches carry a half-time score, and until now
+    # fh_over_05, fh_over_15, sh_over_05 and sh_over_15 were trained AND served
+    # on full-time goals form alone - a side that plays cagey first halves was
+    # indistinguishable from one with the same full-time average that starts fast.
+    "home_ht_goals_avg", "home_ht_over_05_streak", "home_ht_goal_share", "home_sh_goals_avg",
+    "home_ht_matches",
+    "away_ht_goals_avg", "away_ht_over_05_streak", "away_ht_goal_share", "away_sh_goals_avg",
+    "away_ht_matches",
+    "league_avg_ht_goals",
+    # The match official. A 3.9x spread in cards per match across 286 referees
+    # was already measured by agents/referee_agent.py, and no model could see it.
+    "referee_cards_avg", "referee_reds_avg", "referee_matches", "has_referee",
     # Market-implied, de-vigged. The only inputs here not derived from results
     # we already model.
     "implied_home", "implied_draw", "implied_away", "implied_over_25", "has_market_odds",

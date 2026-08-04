@@ -450,6 +450,11 @@ CREATE INDEX IF NOT EXISTS idx_matches_away_status_date ON matches(away_team_id,
 -- in, and covering (team_id included) so SQLite never touches the base table.
 CREATE INDEX IF NOT EXISTS idx_matches_status_home ON matches(status, home_team_id);
 CREATE INDEX IF NOT EXISTS idx_matches_status_away ON matches(status, away_team_id);
+-- features/team_features.py::_referee_tendency asks "this official's matches
+-- before date X" once per (referee, month). Without this it scans all 216k
+-- matches on every cache miss, which a full-corpus feature build does thousands
+-- of times.
+CREATE INDEX IF NOT EXISTS idx_matches_referee ON matches(referee, match_date);
 CREATE INDEX IF NOT EXISTS idx_standings_league_season ON standings(league_id, season, snapshot_date);
 CREATE INDEX IF NOT EXISTS idx_player_match_stats_player ON player_match_stats(player_id);
 CREATE INDEX IF NOT EXISTS idx_odds_match_market ON odds(match_id, market);
