@@ -119,3 +119,34 @@ class TestSearchOutageIsNotAnAnswer:
         monkeypatch.setattr(er, "orchestrator_call", lambda *a, **k: _Result())
         monkeypatch.setattr(er.registry, "for_capability", lambda cap: ["something"])
         assert er._country_from_search("MLS") is None
+
+
+class TestCountryInTheName:
+    """The name usually says it, and checking it must come before search.
+
+    Skipping this sent 'Barbados-premier league' to Wales, 'Burkina faso ligue 1'
+    to Senegal and 'Fa cup china' to Russia - a search result is a popularity
+    contest, and the answer was in the string all along.
+    """
+
+    def test_the_obvious_cases(self):
+        from ingestion.entity_resolver import country_in_name
+        assert country_in_name("Barbados-premier league") == "barbados"
+        assert country_in_name("Burkina faso ligue 1") == "burkina faso"
+        assert country_in_name("Fa cup china") == "china"
+        assert country_in_name("kings league Mexico play offs") == "mexico"
+
+    def test_word_boundaries_stop_niger_matching_inside_nigeria(self):
+        from ingestion.entity_resolver import country_in_name
+        assert country_in_name("Nigeria Premier League") == "nigeria"
+        assert country_in_name("Niger Super Ligue") == "niger"
+
+    def test_longest_match_wins(self):
+        """'south korea' must not be shadowed by a bare 'korea' entry."""
+        from ingestion.entity_resolver import country_in_name
+        assert country_in_name("South Korea K League 1") == "south korea"
+
+    def test_a_name_with_no_country_returns_nothing(self):
+        from ingestion.entity_resolver import country_in_name
+        assert country_in_name("Championship") is None
+        assert country_in_name("Eredivisie") is None

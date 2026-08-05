@@ -5,6 +5,16 @@
 <p class="muted">
     {% for c in counts %}Tier {{ c.tier }}: {{ c.c }}&nbsp;&nbsp;{% endfor %}
 </p>
+<p class="muted" style="font-size:0.85rem">
+    Coverage is measured from what is actually held, not from whether a standings fetch once
+    succeeded &mdash; which is why 559 leagues used to read &ldquo;no data found&rdquo; while
+    England League One sat on 13,096 matches.
+    <span class="badge good">live</span> a fixture in the last 45 days or one scheduled &middot;
+    <span class="badge warn">historical</span> matches on file but nothing recent &middot;
+    <span class="badge bad">no data</span> genuinely empty.
+    {% if summary %}<br>On this page: {{ summary.live }} live, {{ summary.historical }} historical,
+    {{ summary['none'] }} empty.{% endif %}
+</p>
 
 <form method="get" style="display:flex; gap:0.5rem; margin-bottom:1rem;">
     <input type="text" name="q" value="{{ q }}" placeholder="Search country or league...">
@@ -25,11 +35,13 @@
             <td>{{ r.tier }}</td>
             <td class="muted">{{ r.category }}{% if r.gender == 'women' %} / women{% endif %}{% if r.age_group != 'senior' %} / {{ r.age_group }}{% endif %}</td>
             <td>
-                {% if r.coverage_status == 'covered' %}<span class="badge good">covered</span>
-                {% elif r.coverage_status == 'no_data_found' %}<span class="badge bad">no data found</span>
-                {% else %}<span class="badge warn">not yet attempted</span>{% endif %}
+                {% if r.coverage_status == 'live' %}<span class="badge good">live</span>
+                {% elif r.coverage_status == 'historical' %}<span class="badge warn">historical</span>
+                {% else %}<span class="badge bad">no data</span>{% endif %}
             </td>
-            <td>{{ r.match_count }}</td>
+            <td>{{ '{:,}'.format(r.match_count) }}
+                {% if r.depth %}<br><span class="muted" style="font-size:0.75rem">{{ r.depth }}</span>{% endif %}
+            </td>
         </tr>
         {% endfor %}
     </tbody>

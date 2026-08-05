@@ -115,6 +115,23 @@ def normalise_country(value: str | None) -> str | None:
     return _COUNTRY_ALIASES.get(text, text)
 
 
+def country_in_name(name: str) -> str | None:
+    """The country named in the competition's own title, if there is one.
+
+    Free, exact, and it must run BEFORE search. Skipping it sent
+    "Barbados-premier league" to Wales, "Burkina faso ligue 1" to Senegal and
+    "kings league Mexico play offs" to the USA - a search result is a popularity
+    contest, and the answer was sitting in the string all along.
+
+    Longest match wins so "south korea" is not shadowed by "korea", and word
+    boundaries are required so "Niger" cannot match inside "Nigeria".
+    """
+    text = " " + re.sub(r"[^a-z ]", " ", (name or "").lower()) + " "
+    text = " " + " ".join(text.split()) + " "
+    hits = [c for c in _known_countries() if f" {c} " in text]
+    return max(hits, key=len) if hits else None
+
+
 def _country_from_local_evidence(conn, league_id: int) -> tuple[str, str] | None:
     """Free: infer a league's country from data already held.
 
@@ -211,13 +228,18 @@ peru philippines poland portugal qatar romania russia rwanda scotland senegal
 serbia singapore slovakia slovenia somalia spain sudan sweden switzerland syria
 taiwan tajikistan tanzania thailand tunisia turkey turkmenistan uganda ukraine
 uruguay usa uzbekistan venezuela vietnam wales zambia zimbabwe
+barbados jamaica curacao suriname guyana belize haiti fiji samoa nepal myanmar
+laos brunei maldives bhutan eritrea chad togo liberia lesotho malawi madagascar
+mauritius seychelles gibraltar monaco andorra bahamas bermuda grenada aruba
+mongolia palestine yemen afghanistan macau
 """.split()) | {
     # Multi-word names, which a whitespace split would tear apart.
     "burkina faso", "costa rica", "czech republic", "el salvador",
     "faroe islands", "hong kong", "ivory coast", "new zealand",
     "north macedonia", "northern ireland", "san marino", "saudi arabia",
     "sierra leone", "south africa", "south korea", "sri lanka",
-    "united arab emirates",
+    "united arab emirates", "trinidad and tobago", "cape verde",
+    "dominican republic", "puerto rico", "el salvador", "dr congo",
 }
 
 # Competitions that belong to no single country. Assigning one is wrong, not
@@ -270,6 +292,17 @@ def resolve_league_countries(budget: int = DEFAULT_BUDGET) -> dict:
                          provider="local")
                 _apply(conn, league["id"], "International")
                 stats["international"] = stats.get("international", 0) + 1
+                continue
+
+            # The name usually says it. Free, exact, and ahead of everything
+            # else - a search result is a popularity contest and loses to a
+            # string that literally contains the answer.
+            named = country_in_name(league["name"])
+            if named:
+                remember(conn, "league_country", league["name"], named, confidence=0.95,
+                         evidence="country appears in the competition name", provider="local")
+                _apply(conn, league["id"], named)
+                stats["from_name"] = stats.get("from_name", 0) + 1
                 continue
 
             cached = lookup(conn, "league_country", league["name"])
