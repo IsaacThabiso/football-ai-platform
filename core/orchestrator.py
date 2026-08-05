@@ -144,8 +144,16 @@ def _call_one_provider(provider: Provider, client: Any, capability: str, **kwarg
             # generic date-scoped caller never passes) - a signature mismatch
             # here means "this candidate isn't callable with these args", not
             # a real provider failure, so it must not crash the whole run.
+            #
+            # Recorded as `incompatible`, NOT `error`. It used to be `error`,
+            # and the consequence was that the admin page showed SportsDataIO
+            # at 100% failure with four perfectly good keys: 325 of its calls in
+            # a day were this, plus 215 for rss and 23 for thesportsdb. Three
+            # providers looked broken, and a real outage would have been
+            # invisible among them. A provider that cannot serve a call has not
+            # failed - it was never a candidate.
             record_call(
-                provider.name, capability, status="error",
+                provider.name, capability, status="incompatible",
                 latency_ms=(time.monotonic() - start) * 1000, error_message=f"signature mismatch: {e}", key_index=attempt,
             )
             return False, None, ProviderError(f"{provider.name} incompatible call signature: {e}")

@@ -27,6 +27,18 @@ logger = logging.getLogger(__name__)
 
 WINDOW_SECONDS = {"minute": 60, "hour": 3600, "day": 86400, "month": 2_592_000}
 
+# Statuses that never reached the provider and therefore never spent quota.
+# `incompatible` is a signature mismatch caught before the HTTP call - the
+# adapter could not serve the requested capability with those arguments (see
+# core/orchestrator.py). Counting those against a budget would have charged
+# sportsdataio for 325 calls a day it never made.
+#
+# rate_limited and timeout are NOT here on purpose: both mean the request was
+# sent and the provider answered, or failed to, which is a real use of the
+# budget from their side.
+NON_BILLABLE_STATUSES = ("incompatible",)
+_NOT_BILLABLE = " AND status NOT IN ({}) ".format(",".join("?" * len(NON_BILLABLE_STATUSES)))
+
 
 def has_remaining_quota(provider: Provider, key_index: int = 0, conn: sqlite3.Connection | None = None) -> bool:
     if not provider.limits:
@@ -38,8 +50,9 @@ def has_remaining_quota(provider: Provider, key_index: int = 0, conn: sqlite3.Co
             seconds = WINDOW_SECONDS[limit.window]
             row = conn.execute(
                 "SELECT COUNT(*) AS c FROM api_usage_log "
-                "WHERE provider_name = ? AND key_index = ? AND called_at >= datetime('now', ?)",
-                (provider.name, key_index, f"-{seconds} seconds"),
+                "WHERE provider_name = ? AND key_index = ? AND called_at >= datetime('now', ?)"
+                + _NOT_BILLABLE,
+                (provider.name, key_index, f"-{seconds} seconds", *NON_BILLABLE_STATUSES),
             ).fetchone()
             if row["c"] >= limit.max_requests:
                 return False
@@ -142,8 +155,8 @@ def usage_fraction(provider: Provider, conn: sqlite3.Connection | None = None) -
             seconds = WINDOW_SECONDS[limit.window]
             row = conn.execute(
                 "SELECT COUNT(*) AS c FROM api_usage_log "
-                "WHERE provider_name = ? AND called_at >= datetime('now', ?)",
-                (provider.name, f"-{seconds} seconds"),
+                "WHERE provider_name = ? AND called_at >= datetime('now', ?)" + _NOT_BILLABLE,
+                (provider.name, f"-{seconds} seconds", *NON_BILLABLE_STATUSES),
             ).fetchone()
             capacity = limit.max_requests * n_keys
             if capacity > 0:
@@ -176,8 +189,9 @@ def remaining_quota_summary(provider: Provider, conn: sqlite3.Connection | None 
             for key_index in range(n_keys):
                 row = conn.execute(
                     "SELECT COUNT(*) AS c FROM api_usage_log "
-                    "WHERE provider_name = ? AND key_index = ? AND called_at >= datetime('now', ?)",
-                    (provider.name, key_index, f"-{seconds} seconds"),
+                    "WHERE provider_name = ? AND key_index = ? AND called_at >= datetime('now', ?)"
+                    + _NOT_BILLABLE,
+                    (provider.name, key_index, f"-{seconds} seconds", *NON_BILLABLE_STATUSES),
                 ).fetchone()
                 per_key.append(row["c"])
             out[limit.window] = {

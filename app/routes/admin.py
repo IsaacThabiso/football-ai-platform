@@ -50,10 +50,24 @@ def providers():
     try:
         rows = []
         for p in sorted(provider_registry.all(), key=lambda x: x.priority):
+            # Excludes `incompatible` - a signature mismatch means the router
+            # offered this provider a call it cannot serve, not that the
+            # provider failed. Counting those made SportsDataIO's "last call"
+            # read as an error 325 times a day while its four keys were fine,
+            # and a real outage would have been indistinguishable from it.
             last_call = conn.execute(
-                "SELECT called_at, status FROM api_usage_log WHERE provider_name=? ORDER BY called_at DESC LIMIT 1",
+                "SELECT called_at, status FROM api_usage_log "
+                "WHERE provider_name=? AND status != 'incompatible' "
+                "ORDER BY called_at DESC LIMIT 1",
                 (p.name,),
             ).fetchone()
+            # Surfaced separately: a provider only ever called incompatibly is
+            # not broken, but it IS misrouted, and that is worth seeing.
+            incompatible = conn.execute(
+                "SELECT COUNT(*) FROM api_usage_log WHERE provider_name=? AND status='incompatible' "
+                "AND called_at > datetime('now','-1 day')",
+                (p.name,),
+            ).fetchone()[0]
             rows.append({
                 "name": p.name, "display_name": p.display_name, "status": p.status,
                 "configured": p.is_configured, "priority": p.priority,
@@ -68,6 +82,7 @@ def providers():
                 "effective_status": _effective_status(p),
                 "last_call_at": last_call["called_at"] if last_call else None,
                 "last_call_status": last_call["status"] if last_call else None,
+                "incompatible_24h": incompatible,
             })
     finally:
         conn.close()

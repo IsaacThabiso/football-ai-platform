@@ -2,9 +2,8 @@
   "version": "0.0.1",
   "configurations": [
     {
-      "name": "football-ai-flask",
-      "runtimeExecutable": "${workspaceFolder}/.venv/Scripts/python.exe",
-      "runtimeArgs": ["run.py"],
+      "name": "football-ai-web",
+      "url": "http://localhost:8000",
       "port": 8000
     }
   ]

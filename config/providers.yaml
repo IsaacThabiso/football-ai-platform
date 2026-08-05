@@ -125,6 +125,7 @@ providers:
   thesportsdb:
     display_name: "TheSportsDB"
     env_key: THESPORTSDB_KEY
+    fallback_env_keys: [THESPORTSDB_KEY_2, THESPORTSDB_KEY_3, THESPORTSDB_KEY_4]
     base_url: "https://www.thesportsdb.com/api/v1/json"
     auth: {type: path_segment}
     capabilities: [fixtures, results, squads, team_info]
@@ -180,6 +181,7 @@ providers:
   rapidapi_sofascore:
     display_name: "SofaScore (via RapidAPI)"
     env_key: RAPIDAPI_KEY
+    fallback_env_keys: [RAPIDAPI_KEY_2, RAPIDAPI_KEY_3, RAPIDAPI_KEY_4]
     base_url: "https://sofascore.p.rapidapi.com"
     auth: {type: rapidapi}
     capabilities: [corners, stats_detailed]
@@ -192,7 +194,15 @@ providers:
 
   entitysport:
     display_name: "Entity Sport"
-    env_key: ENTITY_DEMO_KEY
+    # ENTITYSPORT_KEY is primary and ENTITY_DEMO_KEY the fallback, not the other
+    # way round. .env has carried BOTH names for a long time with a comment
+    # claiming they were interchangeable "for compatibility" - they were not.
+    # Only ENTITY_DEMO_KEY was ever read, so a key pasted into the obvious slot
+    # was silently ignored and the provider just kept reporting "no key". Both
+    # work now, and the name that does not imply a throwaway demo credential
+    # takes precedence.
+    env_key: ENTITYSPORT_KEY
+    fallback_env_keys: [ENTITY_DEMO_KEY]
     base_url: "https://rest.entitysport.com/v2"
     auth: {type: query, name: token}
     capabilities: [fixtures, standings, squads, player_stats]
@@ -206,6 +216,7 @@ providers:
   sportmonks:
     display_name: "Sportmonks"
     env_key: SPORTMONKS_API_KEY
+    fallback_env_keys: [SPORTMONKS_API_KEY_2, SPORTMONKS_API_KEY_3, SPORTMONKS_API_KEY_4]
     base_url: "https://api.sportmonks.com/v3/football"
     auth: {type: query, name: api_token}
     capabilities: [fixtures, standings, player_stats, xg, odds]
@@ -231,6 +242,7 @@ providers:
   sportsapi360:
     display_name: "SportsAPI360"
     env_key: SPORTSAPI360_KEY
+    fallback_env_keys: [SPORTSAPI360_KEY_2, SPORTSAPI360_KEY_3, SPORTSAPI360_KEY_4]
     base_url: "https://api.sportsapi360.com/v1"
     auth: {type: header, name: "X-API-Key", prefix: ""}
     capabilities: [fixtures, standings, team_info, player_stats]
@@ -243,6 +255,7 @@ providers:
   sportscore_io:
     display_name: "Sportscore.io"
     env_key: SPORTSCORE_IO_KEY
+    fallback_env_keys: [SPORTSCORE_IO_KEY_2, SPORTSCORE_IO_KEY_3, SPORTSCORE_IO_KEY_4]
     base_url: "https://sportscore1.p.rapidapi.com"
     auth: {type: header, name: "X-RapidAPI-Key", prefix: ""}
     capabilities: [fixtures, results, live_scores]
@@ -283,6 +296,7 @@ providers:
   openrouter:
     display_name: "OpenRouter"
     env_key: OPENROUTER_API_KEY
+    fallback_env_keys: [OPENROUTER_API_KEY_2, OPENROUTER_API_KEY_3, OPENROUTER_API_KEY_4]
     base_url: "https://openrouter.ai/api/v1"
     auth: {type: header, name: "Authorization", prefix: "Bearer "}
     capabilities: [llm_narrative]
@@ -295,6 +309,7 @@ providers:
   groq:
     display_name: "Groq"
     env_key: GROQ_API_KEY
+    fallback_env_keys: [GROQ_API_KEY_2, GROQ_API_KEY_3, GROQ_API_KEY_4]
     base_url: "https://api.groq.com/openai/v1"
     auth: {type: header, name: "Authorization", prefix: "Bearer "}
     capabilities: [llm_narrative]
@@ -306,6 +321,7 @@ providers:
   nvidia:
     display_name: "NVIDIA"
     env_key: NVIDIA_API_KEY
+    fallback_env_keys: [NVIDIA_API_KEY_2, NVIDIA_API_KEY_3, NVIDIA_API_KEY_4]
     base_url: "https://integrate.api.nvidia.com/v1"
     auth: {type: header, name: "Authorization", prefix: "Bearer "}
     capabilities: [llm_narrative]
@@ -329,6 +345,7 @@ providers:
   perplexity:
     display_name: "Perplexity"
     env_key: PERPLEXITY_API_KEY
+    fallback_env_keys: [PERPLEXITY_API_KEY_2, PERPLEXITY_API_KEY_3, PERPLEXITY_API_KEY_4]
     base_url: "https://api.perplexity.ai"
     auth: {type: header, name: "Authorization", prefix: "Bearer "}
     capabilities: [llm_narrative, web_search]
@@ -344,6 +361,7 @@ providers:
   sportsrc:
     display_name: "SportSRC"
     env_key: SPORTSRC_API_KEY
+    fallback_env_keys: [SPORTSRC_API_KEY_2, SPORTSRC_API_KEY_3, SPORTSRC_API_KEY_4]
     base_url: "https://api.sportsrc.com/v2"
     auth: {type: header, name: "Authorization", prefix: "Bearer "}
     capabilities: [web_search]
@@ -390,6 +408,7 @@ providers:
   firecrawl:
     display_name: "Firecrawl"
     env_key: FIRECRAWL_API_KEY
+    fallback_env_keys: [FIRECRAWL_API_KEY_2, FIRECRAWL_API_KEY_3, FIRECRAWL_API_KEY_4]
     base_url: "https://api.firecrawl.dev/v2"
     auth: {type: header, name: "Authorization", prefix: "Bearer "}
     capabilities: [web_search]
@@ -433,6 +452,7 @@ providers:
   sharpapi:
     display_name: "SharpAPI"
     env_key: SHARPAPI_KEY
+    fallback_env_keys: [SHARPAPI_KEY_2, SHARPAPI_KEY_3, SHARPAPI_KEY_4]
     base_url: "https://sharpapi.com/api/v1"
     auth: {type: header, name: "Authorization", prefix: "Bearer "}
     capabilities: [web_search]
@@ -446,6 +466,7 @@ providers:
   gnews:
     display_name: "GNews"
     env_key: GNEWS_API_KEY
+    fallback_env_keys: [GNEWS_API_KEY_2, GNEWS_API_KEY_3, GNEWS_API_KEY_4]
     base_url: "https://gnews.io/api/v4"
     auth: {type: query, name: token}
     capabilities: [news]
@@ -457,6 +478,7 @@ providers:
   newsapi:
     display_name: "NewsAPI"
     env_key: NEWSAPI_KEY
+    fallback_env_keys: [NEWSAPI_KEY_2, NEWSAPI_KEY_3, NEWSAPI_KEY_4]
     base_url: "https://newsapi.org/v2"
     auth: {type: header, name: "X-Api-Key", prefix: ""}
     capabilities: [news]

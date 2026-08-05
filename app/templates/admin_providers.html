@@ -31,7 +31,11 @@ the capacity.</p>
                     {% endfor %}
                 {% else %}no limit{% endif %}
             </td>
-            <td class="muted">{{ r.last_call_at or 'never' }} {% if r.last_call_status %}({{ r.last_call_status }}){% endif %}</td>
+            <td class="muted">{{ r.last_call_at or 'never' }} {% if r.last_call_status %}({{ r.last_call_status }}){% endif %}
+              {% if r.incompatible_24h %}
+                <br><span class="badge warn" title="The router offered this provider {{ r.incompatible_24h }} call(s) it cannot serve with those arguments. Not a provider failure - a routing mismatch on our side.">{{ r.incompatible_24h }} misrouted (24h)</span>
+              {% endif %}
+            </td>
         </tr>
         {% endfor %}
     </tbody>
