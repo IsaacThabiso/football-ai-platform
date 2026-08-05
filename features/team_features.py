@@ -8,6 +8,7 @@ All rolling windows are computed strictly BEFORE the target match's date, to
 avoid look-ahead leakage during training.
 """
 
+import re
 import sqlite3
 import statistics
 from datetime import datetime
@@ -163,6 +164,53 @@ def _team_stat_rates(conn: sqlite3.Connection, team_id: int, recent_matches: lis
     }
 
 
+# Provider dialects for the same two markets, folded onto one vocabulary.
+#
+# This read `market IN ('1x2','totals')` and therefore saw NOTHING from
+# odds_api_io, which writes the provider's own labels: 'ML' with Home/Draw/Away
+# where the canonical form is '1x2' with 1/X/2. So Bundesliga 2, the English
+# Championship, Brazil Serie B and Coppa Italia all showed as unpriced while
+# holding 900+ odds rows each - the prices were ingested, stored, and then
+# invisible to the one thing that needed them.
+#
+# config/odds_market_map.yaml already knew ML and 1x2 were the same market,
+# which is why /value-bets found these prices and the model did not: two
+# consumers of the same table, one using the map and one hardcoding a
+# vocabulary. This is the second consumer catching up.
+_MARKET_ALIASES = {
+    "1x2": "1x2", "ml": "1x2", "moneyline": "1x2", "match winner": "1x2",
+    "totals": "totals", "goals over/under": "totals", "over/under": "totals",
+}
+
+_SELECTION_ALIASES = {
+    "1x2": {"1": "1", "x": "X", "2": "2",
+            "home": "1", "draw": "X", "away": "2"},
+}
+
+
+def _canonical_market(market: str | None, selection: str | None) -> str | None:
+    """'market:selection' in one vocabulary, or None if this row is not one of
+    the two markets the model reads.
+
+    Totals selections carry their line ("Over 2.5"), so they need no aliasing -
+    but a bare "over"/"under"/"hdp" does NOT say which line it belongs to and
+    must be dropped rather than guessed at. Those rows exist: odds_api_io ships
+    2,107 of them, and treating an unknown line as 2.5 would feed the model a
+    price for a market it is not modelling.
+    """
+    canonical = _MARKET_ALIASES.get((market or "").strip().lower())
+    if canonical is None:
+        return None
+    sel = (selection or "").strip()
+    if canonical == "1x2":
+        mapped = _SELECTION_ALIASES["1x2"].get(sel.lower())
+        return f"1x2:{mapped}" if mapped else None
+    # totals: keep only selections that name their line.
+    if re.match(r"^(over|under)\s+\d", sel, re.I):
+        return f"totals:{sel.title().replace('Over', 'Over').replace('Under', 'Under')}"
+    return None
+
+
 def _market_implied(conn: sqlite3.Connection, match_id: int) -> dict:
     """The bookmakers' own probabilities for this match, house margin removed.
 
@@ -183,8 +231,7 @@ def _market_implied(conn: sqlite3.Connection, match_id: int) -> dict:
       it the model would read a missing price as a confident 0.33/0.33/0.33.
     """
     rows = conn.execute(
-        "SELECT market, selection, odds_value FROM odds "
-        "WHERE match_id=? AND market IN ('1x2','totals')", (match_id,)
+        "SELECT market, selection, odds_value FROM odds WHERE match_id=?", (match_id,)
     ).fetchall()
     if not rows:
         return {"implied_home": None, "implied_draw": None, "implied_away": None,
@@ -192,9 +239,11 @@ def _market_implied(conn: sqlite3.Connection, match_id: int) -> dict:
 
     by_selection: dict[str, list[float]] = {}
     for row in rows:
-        key = f"{row['market']}:{row['selection']}"
+        canonical = _canonical_market(row["market"], row["selection"])
+        if canonical is None:
+            continue
         if row["odds_value"] and row["odds_value"] > 1.0:
-            by_selection.setdefault(key, []).append(float(row["odds_value"]))
+            by_selection.setdefault(canonical, []).append(float(row["odds_value"]))
 
     one_x_two = {k.split(":", 1)[1]: v for k, v in by_selection.items() if k.startswith("1x2:")}
     totals = {k.split(":", 1)[1]: v for k, v in by_selection.items() if k.startswith("totals:")}
