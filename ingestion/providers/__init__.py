@@ -8,6 +8,7 @@ from core.orchestrator import register_client
 
 from ingestion.providers.api_football import ApiFootballAdapter
 from ingestion.providers.bzzoiro import BzzoiroAdapter
+from ingestion.providers.eden import EdenAdapter
 from ingestion.providers.entitysport import EntitySportAdapter
 from ingestion.providers.football_data_org import FootballDataOrgAdapter
 from ingestion.providers.football_data_uk import FootballDataUKAdapter
@@ -28,6 +29,7 @@ from ingestion.providers.news.news_providers import (
 from ingestion.providers.odds_api_io import OddsApiIoV3Adapter
 from ingestion.providers.oddsapi_io import OddsApiIoAdapter
 from ingestion.providers.openligadb import OpenLigaDBAdapter
+from ingestion.providers.pandascore import PandaScoreAdapter
 from ingestion.providers.rapidapi_sofascore import RapidApiSofascoreAdapter
 from ingestion.providers.rss import RssAdapter
 from ingestion.providers.search.web_search import (
@@ -44,6 +46,7 @@ from ingestion.providers.sportsdataio import SportsDataIOAdapter
 from ingestion.providers.sportscore_io import SportscoreIoAdapter
 from ingestion.providers.the_odds_api import TheOddsApiAdapter
 from ingestion.providers.thesportsdb import TheSportsDBAdapter
+from ingestion.providers.veikkaus import VeikkausAdapter
 from ingestion.providers.wikidata import WikidataAdapter
 from ingestion.providers.wikipedia import WikipediaAdapter
 
@@ -51,8 +54,8 @@ _ADAPTER_CLASSES = [
     BzzoiroAdapter, ApiFootballAdapter, FootballDataOrgAdapter, FootballDataUKAdapter, OpenLigaDBAdapter,
     TheSportsDBAdapter, TheOddsApiAdapter, OddsApiIoAdapter, OddsApiIoV3Adapter, RapidApiSofascoreAdapter,
     RssAdapter, WikipediaAdapter, WikidataAdapter, SportmonksAdapter, EntitySportAdapter, SportsApi360Adapter,
-    SportsDataIOAdapter, SportscoreIoAdapter,
-    MistralAdapter, OpenRouterAdapter, GroqAdapter, NvidiaAdapter, GeminiAdapter, PerplexityAdapter,
+    SportsDataIOAdapter, SportscoreIoAdapter, VeikkausAdapter, PandaScoreAdapter,
+    MistralAdapter, OpenRouterAdapter, GroqAdapter, NvidiaAdapter, GeminiAdapter, PerplexityAdapter, EdenAdapter,
     ExaAdapter, TavilyAdapter, FirecrawlAdapter, SerpApiAdapter, SerpstackAdapter, SportSRCAdapter,
     GNewsAdapter, NewsApiAdapter, CurrentsApiAdapter, NewsDataIoAdapter,
 ]

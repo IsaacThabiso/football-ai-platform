@@ -1,5 +1,9 @@
 # Secrets
 .env
+# Any .env copy or backup - a snapshot of the real file holds the same live
+# credentials, and one staged itself into a commit before this line existed.
+.env.*
+!.env.example
 .env.previous_keys_unused
 
 # Virtual environment

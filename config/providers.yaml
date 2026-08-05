@@ -522,3 +522,56 @@ providers:
     notes: "Live-verified 2026-07-30: /latest returns {status, results[]}, 10 articles for both the category and query paths. Free tier rejects `category` combined with `q` (400), so the adapter sends `q` alone when searching."
 
   # --- Low-priority / unconfirmed relevance, kept for compatibility ---
+
+  pandascore:
+    display_name: "PandaScore (esports)"
+    env_key: PANDASCORE_API_KEY
+    fallback_env_keys: [PANDASCORE_API_KEY_2, PANDASCORE_API_KEY_3, PANDASCORE_API_KEY_4]
+    base_url: "https://api.pandascore.co"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    # ESPORTS ONLY - PandaScore's own docs say "13 major esports titles" and no
+    # association football. league_restriction is set to a value no football
+    # league can ever match, so the router cannot select it for a real fixture
+    # even though it declares fixtures/results. Registered because a key exists,
+    # and an unread key in .env is the trap ENTITYSPORT_KEY sat in for months.
+    league_restriction: ["ESPORTS_ONLY_NEVER_MATCHES_A_FOOTBALL_LEAGUE"]
+    capabilities: [fixtures, results, live_scores]
+    limits:
+      - {window: hour, max_requests: 1000}
+    priority: 99
+    status: best_effort
+    test_endpoint: "/leagues?per_page=1"
+    notes: "Esports only (LoL, CS, DotA2, Valorant). Cannot serve association football - see ingestion/providers/pandascore.py."
+
+  eden:
+    display_name: "Eden AI"
+    env_key: EDEN_API_KEY
+    fallback_env_keys: [EDEN_API_KEY_2, EDEN_API_KEY_3, EDEN_API_KEY_4]
+    base_url: "https://api.edenai.run"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    # llm_narrative only. The hard rule in core/provider_registry.py keeps any
+    # llm/search/news-only provider out of probability-bearing capabilities.
+    capabilities: [llm_narrative]
+    limits: []
+    priority: 60
+    status: best_effort
+    test_endpoint: "/v2/info/provider_subfeatures"
+    notes: "Router in front of 500+ models. Key is VALID but the account has NO CREDITS - probed live, HTTP 402 'No more credits'. Works the moment the account is funded. Third narrative provider behind Mistral and Gemini, both unmetered at 0% usage, so this is redundancy not capacity."
+
+  veikkaus:
+    display_name: "Veikkaus (Finland)"
+    env_key: FINLAND_VEIKKAUS_API_KEY
+    fallback_env_keys: [FINLAND_VEIKKAUS_API_KEY_2, FINLAND_VEIKKAUS_API_KEY_3]
+    base_url: "https://www.veikkaus.fi/api/sport-open-games/v1"
+    auth: {type: header, name: "X-ESA-API-Key", prefix: ""}
+    capabilities: [odds]
+    # Finnish football only. Veikkaus prices its home market well and has no
+    # reason to be asked about anything else; letting the router try it globally
+    # would spend calls on certain misses.
+    league_restriction: ["FI_VEIKKAUSLIIGA", "FI_YKKOSLIIGA", "FI_YKKONEN", "FI_KAKKONEN"]
+    limits:
+      - {window: minute, max_requests: 30}
+    priority: 18
+    status: best_effort
+    test_endpoint: "/games/EBET/draws"
+    notes: "Direct operator odds - NOT YET WORKING. Path confirmed live (400 INVALID_VALUE on game-name, not 404), but the accepted game-name vocabulary is behind a Veikkaus account login; EBET/PITKAVETO/MONIVETO/TULOSVETO/VAKIO/VOITTAJAVETO all rejected. Odds-API.io already relays Veikkaus, so nothing depends on this. See ingestion/providers/veikkaus.py."
