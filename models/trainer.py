@@ -15,8 +15,8 @@ import sqlite3
 from pathlib import Path
 
 from core.db import DB_PATH, get_connection
-from features.feature_store import load_many
-from features.team_features import FEATURE_COLUMNS, build_match_features
+from features.feature_store import load_matrix
+from features.team_features import FEATURE_COLUMNS
 from models.base_market_model import MODELS_DIR, MarketModel
 from models.market_registry import registry
 
@@ -73,9 +73,10 @@ def _finished_matches(conn: sqlite3.Connection, requires_table: str | None) -> l
 
 def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dict,
                  write_conn: sqlite3.Connection | None = None) -> dict:
-    """`features_cache` is a match_id -> features dict shared across all markets by
-    train_all_markets(), so build_match_features runs once per match (~17k times)
-    rather than once per match per market (~17k * 19 times).
+    """`features_cache` is the `(index, matrix)` pair from the feature store,
+    shared across all markets by train_all_markets(): a match_id -> row-number
+    map, and one float32 matrix of every stored match. Features are therefore
+    read once for the whole run rather than rebuilt per match per market.
 
     `conn` is READ-ONLY here and may be a snapshot copy; `write_conn` is where
     the trained model is recorded and must be the live database. They are
@@ -87,8 +88,12 @@ def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dic
     market = registry.get(market_name)
     rows = _finished_matches(conn, market.requires_table)
 
-    features_list, labels = [], []
-    skipped = 0
+    # `features_cache` is (index, matrix) from the feature store - see
+    # train_all_markets. Selecting rows out of one float32 matrix instead of
+    # collecting 143k feature dicts is what keeps this inside memory.
+    index, matrix = features_cache
+    selected, labels = [], []
+    skipped = missing = 0
     first_error: Exception | None = None
     for row in rows:
         try:
@@ -103,10 +108,18 @@ def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dic
             skipped += 1
             first_error = first_error or exc
             continue
-        if row["id"] not in features_cache:
-            features_cache[row["id"]] = build_match_features(conn, row["id"])
-        features_list.append(features_cache[row["id"]])
+        position = index.get(row["id"])
+        if position is None:
+            # Not in the store yet. Dropping the match would silently shrink the
+            # training set; the store is refreshed hourly, so this is a handful
+            # of very recent fixtures at most.
+            missing += 1
+            continue
+        selected.append(position)
         labels.append(int(outcome))
+    if missing:
+        logger.info("market %s: %d match(es) not yet in the feature store, skipped this run",
+                    market_name, missing)
 
     if skipped and not labels:
         # Every single row failed, so this is a broken definition rather than a
@@ -129,7 +142,8 @@ def train_market(conn: sqlite3.Connection, market_name: str, features_cache: dic
         }
 
     model = MarketModel(market_name, FEATURE_COLUMNS)
-    metrics = model.train(features_list, labels, test_holdout_fraction=registry.test_holdout_fraction)
+    metrics = model.train([], labels, test_holdout_fraction=registry.test_holdout_fraction,
+                          X=matrix[selected])
 
     should_deploy = True
     block_reason = None
@@ -242,16 +256,35 @@ def train_all_markets(use_snapshot: bool = True) -> list[dict]:
     else:
         conn = get_connection()
 
-    # Seeded from the feature store, so the first market does not pay ~97ms per
-    # match to rebuild inputs that a finished match fixed the moment it ended.
-    # Anything the store does not hold is still built on demand by train_market
-    # below - a partially populated store makes training slower, never wrong.
-    features_cache: dict[int, dict] = {}
+    # One float32 matrix shared by every market, rather than a feature dict per
+    # match. Two reasons, and the second is not an optimisation:
+    #
+    #   A finished match's features are fixed the moment it ends, so rebuilding
+    #   them per market cost ~97ms x 214k matches x 32 markets.
+    #
+    #   223,376 dicts of 90 keys is ~1.5GB of pure Python overhead. It took this
+    #   6GB machine to 179MB free before a single model was fitted. The store
+    #   already holds values positionally in FEATURE_COLUMNS order - the exact
+    #   layout sklearn wants - so the dict was round-trip cost for nothing.
+    features_cache = ({}, None)
     try:
-        features_cache = load_many(conn)
-        logger.info("feature store supplied %d of the matches this run may need", len(features_cache))
+        index, matrix = load_matrix(conn)
+        features_cache = (index, matrix)
+        logger.info("feature store supplied %d matches as a %s matrix (%.0f MB)",
+                    len(index), "x".join(str(d) for d in matrix.shape), matrix.nbytes / 1e6)
     except Exception:
-        logger.exception("could not read the feature store - falling back to building every match")
+        logger.exception("could not read the feature store")
+
+    if not features_cache[0]:
+        logger.error("the feature store is empty - run `python -m features.feature_store` first; "
+                     "refusing to rebuild 214k matches inline")
+        conn.close()
+        if write_conn is not None:
+            write_conn.close()
+        if snapshot_path is not None:
+            snapshot_path.unlink(missing_ok=True)
+        return [{"market": m.name, "trained": False, "reason": "feature_store_empty"}
+                for m in registry.all()]
 
     results = []
     # Separate live connection purely for recording results. Opened once but

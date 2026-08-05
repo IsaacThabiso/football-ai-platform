@@ -92,6 +92,46 @@ def load_many(conn: sqlite3.Connection, match_ids: list[int] | None = None) -> d
     return {r["match_id"]: _decode(r["feature_values"]) for r in conn.execute(sql, params)}
 
 
+def load_matrix(conn: sqlite3.Connection):
+    """Every stored row as one float32 matrix, plus match_id -> row index.
+
+    load_many() returns a dict per match, which is the convenient shape and the
+    wrong one at this scale: 223,376 dicts of 90 keys is roughly 1.5GB of Python
+    object overhead, and it took a 6GB machine down to 179MB free before the
+    first model was fitted.
+
+    The stored value is ALREADY a positional array in FEATURE_COLUMNS order, and
+    MarketModel._vectorize turns dicts straight back into exactly that - so the
+    dict was pure round-trip cost. As a matrix the same data is 223,376 x 90
+    float32, about 80MB, and it is the layout sklearn wants anyway.
+
+    Returns (index, matrix). Callers select rows with matrix[[index[id], ...]].
+    """
+    import numpy as np
+
+    width = len(FEATURE_COLUMNS)
+    total = conn.execute(
+        "SELECT COUNT(*) FROM match_features WHERE feature_hash = ?", (FEATURE_HASH,)
+    ).fetchone()[0]
+    if not total:
+        return {}, np.empty((0, width), dtype=np.float32)
+
+    # Counted first so the array can be allocated once and filled in place.
+    # Collecting the decoded rows into a Python list and calling np.asarray at
+    # the end would rebuild the very thing this function exists to avoid - a
+    # list of 223,376 lists of 90 floats is the same ~1.5GB, just deferred to
+    # the last moment. Filling row by row means only one decoded row is alive
+    # at a time.
+    matrix = np.empty((total, width), dtype=np.float32)
+    index: dict[int, int] = {}
+    for i, row in enumerate(conn.execute(
+        "SELECT match_id, feature_values FROM match_features WHERE feature_hash = ?", (FEATURE_HASH,)
+    )):
+        matrix[i] = json.loads(row["feature_values"])
+        index[row["match_id"]] = i
+    return index, matrix
+
+
 def refresh_features(conn: sqlite3.Connection, limit: int | None = None,
                      write_conn: sqlite3.Connection | None = None) -> dict:
     """Compute and store features for finished matches that lack them.

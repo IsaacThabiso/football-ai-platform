@@ -64,9 +64,19 @@ class MarketModel:
         labels: list[int],
         test_holdout_fraction: float = 0.18,
         calibration_fraction: float = 0.15,
+        X: np.ndarray | None = None,
     ) -> dict:
-        X, y = self._vectorize(features_list), np.array(labels)
-        n = len(features_list)
+        """`X` lets a caller pass rows that are already vectorised.
+
+        features/feature_store.py stores values positionally in FEATURE_COLUMNS
+        order - the exact layout _vectorize produces - so decoding them into
+        dicts just to convert them straight back cost ~1.5GB of object overhead
+        across 223k matches and exhausted a 6GB machine. When X is given,
+        features_list is only used for its length.
+        """
+        y = np.array(labels)
+        X = self._vectorize(features_list) if X is None else X
+        n = len(y)
         n_test = max(1, int(n * test_holdout_fraction))
         n_calib = max(1, int(n * calibration_fraction))
         if n - n_test - n_calib < MIN_TRAIN_ROWS_FOR_CALIBRATION:

@@ -55,3 +55,10 @@ scheduler.lock
 scheduler.supervisor.lock
 watchdog.lock
 web.lock
+
+# Training artifacts. The snapshot is a full ~600MB copy of football.db that
+# models/trainer.py creates and deletes on each run - `git add -A` tried to
+# hash it once and hung the commit.
+football.train-snapshot.db*
+retrain.log
+.retrain_before.json
