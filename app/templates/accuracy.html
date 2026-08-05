@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}Live Accuracy - Football AI{% endblock %}
+{% block content %}
+<style>
+  .num { text-align: right; font-variant-numeric: tabular-nums; }
+  .unmeasured { opacity: 0.55; }
+  .verdict { font-size: 0.8rem; }
+  .legend { font-size: 0.82rem; }
+  .legend li { margin-bottom: 0.25rem; }
+</style>
+
+<h1>Live Accuracy</h1>
+<p class="muted">
+  Measured from <strong>settled predictions</strong> over the last {{ window_days }} days &mdash; real
+  fixtures graded against real results. Not the held-out slice a model reported when it was trained:
+  that is a promise, this is the outcome.
+</p>
+
+<div class="card">
+  <p style="margin:0">
+    <strong>{{ '{:,}'.format(totals.predicted or 0) }}</strong> predictions made &middot;
+    <strong>{{ '{:,}'.format(totals.graded or 0) }}</strong> graded against a result &middot;
+    <strong>{{ '{:,}'.format(totals.abandoned or 0) }}</strong> abandoned (the statistic never arrived)
+  </p>
+  <p class="muted" style="margin:0.4rem 0 0 0; font-size:0.85rem">
+    {{ judgeable }} of {{ rows|length }} markets have the {{ min_to_judge }}+ settled predictions
+    needed to judge them at all. A market below that line is not passing &mdash; it is
+    <em>unmeasured</em>, and an unmeasured market is an unfalsifiable claim.
+  </p>
+</div>
+
+<table>
+  <thead>
+    <tr>
+      <th>Market</th><th></th>
+      <th class="num">Settled</th>
+      <th class="num">Live AUC</th>
+      <th class="num">Trained AUC</th>
+      <th class="num">Predicted</th>
+      <th class="num">Observed</th>
+      <th>Verdict</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for r in rows %}
+    <tr class="{{ '' if r.judgeable else 'unmeasured' }}">
+      <td><code>{{ r.market }}</code></td>
+      <td>
+        {% if r.retired_by_auditor %}<span class="badge bad" title="{{ r.verdict }}">auto-retired</span>
+        {% elif not r.active %}<span class="badge">not serving</span>
+        {% elif r.degraded %}<span class="badge warn">degraded</span>
+        {% else %}<span class="badge good">serving</span>{% endif %}
+      </td>
+      <td class="num">{{ '{:,}'.format(r.settled) }}</td>
+      <td class="num">
+        {% if r.live_auc is not none %}
+          <span class="badge {{ 'bad' if r.live_auc < worse_than_random else ('warn' if r.live_auc < 0.55 else 'good') }}">
+            {{ '%.3f'|format(r.live_auc) }}</span>
+        {% else %}<span class="muted">-</span>{% endif %}
+      </td>
+      <td class="num muted">{{ '%.3f'|format(r.trained_auc) if r.trained_auc else '-' }}</td>
+      <td class="num muted">{{ '%.1f%%'|format(r.predicted_mean * 100) if r.predicted_mean is not none else '-' }}</td>
+      <td class="num muted">{{ '%.1f%%'|format(r.observed_rate * 100) if r.observed_rate is not none else '-' }}</td>
+      <td class="verdict muted">{{ r.verdict }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+<div class="card">
+  <strong>How to read this</strong>
+  <ul class="legend muted">
+    <li><strong>Live AUC</strong> is how well the model ranks fixtures on results it has actually been
+      graded on. 0.50 is a coin flip. Below {{ worse_than_random }} the model ranks matches
+      <em>worse</em> than random, and on {{ min_to_retire }}+ settled predictions it is retired
+      automatically &mdash; that is the platform correcting itself, not a human noticing.</li>
+    <li><strong>Predicted vs Observed</strong> is calibration: the model's average probability against
+      how often the thing actually happened. A model can rank perfectly and still be numerically wrong,
+      and since these numbers are subtracted from bookmaker prices to find an edge, being wrong on
+      average is worse than being uninformative.</li>
+    <li><strong>Trained AUC</strong> is what the model scored on held-out data when it was built. A live
+      figure well below it means the world moved, not that the training was wrong.</li>
+    <li>Greyed rows have too few settled results to judge yet.</li>
+  </ul>
+</div>
+{% endblock %}

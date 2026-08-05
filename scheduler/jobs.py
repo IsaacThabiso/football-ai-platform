@@ -271,9 +271,13 @@ def job_audit_models():
     quieter of the two failures. Reads settled predictions only - no quota.
     """
     from agents.model_auditor import audit
-    report = audit()
+    # retire=True only here. This is the one caller allowed to change what the
+    # platform serves - /accuracy runs the same audit read-only on every page
+    # load, and a page view must never retire a model.
+    report = audit(retire=True)
     logger.info(f"model_auditor: {len(report['markets'])} markets, "
-                f"degraded={report['degraded'] or 'none'}")
+                f"degraded={report['degraded'] or 'none'}, retired={report['retired'] or 'none'}")
+    return {"degraded": report["degraded"], "retired": report["retired"]}
 
 
 def job_sync_openfootball():

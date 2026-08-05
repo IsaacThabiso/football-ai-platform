@@ -70,8 +70,16 @@ def _auc(pairs: list[tuple[float, int]]) -> float | None:
     return (rank_sum - n_pos * (n_pos + 1) / 2.0) / (n_pos * n_neg)
 
 
-def audit(days: int = 60) -> dict:
-    """Live calibration and discrimination per market, against training metrics."""
+def audit(days: int = 60, retire: bool = False) -> dict:
+    """Live calibration and discrimination per market, against training metrics.
+
+    `retire` is OFF by default and the scheduler turns it on. Reading the report
+    must never change what the platform serves - /accuracy calls this on every
+    page load, and a visitor refreshing a page is not a decision to take a model
+    off the site. CLAUDE.md's rule that Flask routes are read-only against
+    prediction data is the same principle; this keeps model_registry on the
+    right side of it.
+    """
     conn = get_connection()
     report: dict[str, dict] = {}
     try:
@@ -136,7 +144,7 @@ def audit(days: int = 60) -> dict:
     else:
         logger.info("model_auditor: %d markets checked, none degraded", len(report))
 
-    retired = retire_worse_than_random(report)
+    retired = retire_worse_than_random(report) if retire else []
     return {"markets": report, "degraded": degraded, "retired": retired, "window_days": days}
 
 

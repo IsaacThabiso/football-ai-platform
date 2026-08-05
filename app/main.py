@@ -12,6 +12,7 @@ def create_app() -> Flask:
     app = Flask(__name__)
     init_db()
 
+    from app.routes.accuracy import bp as accuracy_bp
     from app.routes.admin import bp as admin_bp
     from app.routes.api import bp as api_bp
     from app.routes.dashboard import bp as dashboard_bp
@@ -30,6 +31,7 @@ def create_app() -> Flask:
     app.register_blueprint(mismatches_bp)
     app.register_blueprint(leagues_bp)
     app.register_blueprint(features_bp)
+    app.register_blueprint(accuracy_bp)
     app.register_blueprint(admin_bp)
     app.register_blueprint(star_predictions_bp)
     app.register_blueprint(api_bp)

@@ -128,3 +128,67 @@ class TestAutoRetire:
         db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) VALUES ('over_25', 0.61, 1)")
         db_conn.commit()
         assert model_auditor.retire_worse_than_random({"over_25": {"live_auc": None, "settled": 500}}, db_conn) == []
+
+
+class _NonClosing:
+    """Delegates everything to the real connection except close()."""
+
+    def __init__(self, conn):
+        self._conn = conn
+
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    def close(self):
+        pass
+
+
+class TestAuditIsReadOnlyByDefault:
+    """Reading the report must never change what the platform serves.
+
+    /accuracy calls audit() on every page load. A visitor refreshing a page is
+    not a decision to take a model off the site - and CLAUDE.md's rule that
+    Flask routes are read-only against prediction data applies to model_registry
+    for the same reason.
+    """
+
+    def _degraded_market(self, db_conn):
+        from tests.conftest import make_league, make_match, make_team
+        league_id = make_league(db_conn)
+        home = make_team(db_conn, "A", league_id)
+        away = make_team(db_conn, "B", league_id)
+        db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) VALUES ('over_25', 0.61, 1)")
+        # Deliberately inverted: high probability on the matches that did NOT
+        # happen, which is what an AUC below 0.5 means.
+        for i in range(260):
+            mid = make_match(db_conn, league_id, home, away, f"2026-01-01T{i % 24:02d}:00:00Z",
+                             home_score=1, away_score=1)
+            db_conn.execute(
+                "INSERT INTO predictions (match_id, market, model_name, model_version, "
+                "predicted_probability, actual_outcome, settled_at) "
+                "VALUES (?,'over_25','over_25','v1',?,?,datetime('now'))",
+                (mid, 0.9 if i % 2 else 0.1, 0 if i % 2 else 1))
+        db_conn.commit()
+
+    def test_audit_does_not_retire_unless_asked(self, db_conn, monkeypatch):
+        from agents import model_auditor
+        self._degraded_market(db_conn)
+        # audit() owns and closes the connection it opens, so hand it one
+        # whose close() is a no-op - otherwise it shuts the shared test
+        # fixture underneath the assertions that follow.
+        monkeypatch.setattr(model_auditor, "get_connection", lambda: _NonClosing(db_conn))
+
+        result = model_auditor.audit()
+        assert result["retired"] == []
+        assert db_conn.execute(
+            "SELECT is_active FROM model_registry WHERE market='over_25'").fetchone()[0] == 1, \
+            "a read-only audit changed what the platform serves"
+
+    def test_audit_retires_when_the_scheduler_asks(self, db_conn, monkeypatch):
+        from agents import model_auditor
+        self._degraded_market(db_conn)
+        monkeypatch.setattr(model_auditor, "get_connection", lambda: _NonClosing(db_conn))
+
+        assert model_auditor.audit(retire=True)["retired"] == ["over_25"]
+        assert db_conn.execute(
+            "SELECT is_active FROM model_registry WHERE market='over_25'").fetchone()[0] == 0
