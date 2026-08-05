@@ -183,6 +183,17 @@ CREATE TABLE IF NOT EXISTS player_match_stats (
     position TEXT,
     source_provider TEXT,
     fetched_at TEXT NOT NULL DEFAULT (datetime('now')),
+    -- Shot-level detail from the same Bzzoiro per-match payload that already
+    -- carries goals and minutes, so these cost no extra request. They matter
+    -- because goals are rare: a striker with 4 shots on target and no goal in a
+    -- match is a better bet next week than one who never shot, and a rate built
+    -- on goals alone cannot tell those two apart. expected_goals is also the
+    -- only per-player xG in the platform - the registry lists SportMonks as the
+    -- sole xg source and no SportMonks key is configured.
+    expected_goals REAL,
+    shots_on_target INTEGER,
+    total_shots INTEGER,
+    big_chance_missed INTEGER,
     UNIQUE(player_id, match_id)
 );
 
@@ -278,6 +289,10 @@ CREATE TABLE IF NOT EXISTS player_goal_predictions (
     created_at TEXT NOT NULL DEFAULT (datetime('now')),
     actual_scored INTEGER,
     settled_at TEXT,
+    -- Which agent selected and explained this pick, so the page can attribute
+    -- it. Separate from model_version, which identifies the Poisson build that
+    -- computed the probability.
+    predicted_by TEXT,
     UNIQUE(player_id, match_id, model_version)
 );
 
@@ -669,6 +684,23 @@ def _migrate_additive_columns(conn: sqlite3.Connection) -> None:
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(player_season_stats)")}
     if "minutes_played" not in existing:
         conn.execute("ALTER TABLE player_season_stats ADD COLUMN minutes_played INTEGER")
+
+    # Which component produced a goalscorer pick, so the page can attribute it
+    # instead of presenting an unsourced number. Distinct from model_version:
+    # that says which Poisson build computed the probability, this says which
+    # agent selected and explained it.
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(player_goal_predictions)")}
+    if "predicted_by" not in existing:
+        conn.execute("ALTER TABLE player_goal_predictions ADD COLUMN predicted_by TEXT")
+
+    # Shot detail per player-match. Free in the Bzzoiro payload we already
+    # request, and the only per-player xG available - the registry's only `xg`
+    # provider is SportMonks, which has no key configured.
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(player_match_stats)")}
+    for column, ddl in (("expected_goals", "REAL"), ("shots_on_target", "INTEGER"),
+                        ("total_shots", "INTEGER"), ("big_chance_missed", "INTEGER")):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE player_match_stats ADD COLUMN {column} {ddl}")
 
     # football-data.co.uk carries the referee name for the English and Scottish
     # divisions (measured: populated there, empty everywhere else), which is the

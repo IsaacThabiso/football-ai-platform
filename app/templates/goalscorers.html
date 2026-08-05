@@ -1,9 +1,33 @@
 {% extends "base.html" %}
 {% block title %}Goalscorers - Football AI{% endblock %}
 {% block content %}
+<style>
+  .agent-tag { font-size: 0.72rem; letter-spacing: 0.03em; text-transform: uppercase; }
+  .form-note { font-size: 0.85rem; }
+  .form-label { font-weight: 600; }
+</style>
+
 <h1>Anytime Goalscorers</h1>
-<p class="muted">Statistical model (Poisson: goals-per-90 &times; expected minutes &times; opponent-defense adjustment) +
-cached AI commentary. Not an LLM guess - the probability is always computed first.</p>
+<p class="muted">
+  Predicted by the <strong>Goalscorer Analyst</strong> agent. The probability is a Poisson calculation
+  (goals-per-90 &times; expected minutes &times; opponent-defence adjustment); the agent selects the
+  candidates and reads their recent form. It never invents a number &mdash; that split is enforced, not
+  a convention.
+</p>
+
+<div class="card">
+  <p style="margin:0" class="muted">
+    Form is read from <strong>{{ '{:,}'.format(appearances) }}</strong> recorded appearances
+    (goals, minutes, shots and xG per match) &middot;
+    <strong>{{ '{:,}'.format(graded) }}</strong> past picks graded against who actually scored.
+  </p>
+  {% if appearances == 0 %}
+  <p class="muted" style="margin:0.4rem 0 0 0; font-size:0.85rem">
+    No per-match appearances stored yet, so the analyst has no form to read. It populates as the
+    player-stats job runs.
+  </p>
+  {% endif %}
+</div>
 
 {% if matches %}
 {% for match in matches %}
@@ -11,7 +35,9 @@ cached AI commentary. Not an LLM guess - the probability is always computed firs
     <strong>{{ match.home_name }} vs {{ match.away_name }}</strong>
     <span class="muted">{{ match.match_date[:16] }}</span>
     <table>
-        <thead><tr><th>#</th><th>Player</th><th>Team</th><th>P(scores)</th><th>&lambda; expected goals</th></tr></thead>
+        <thead><tr><th>#</th><th>Player</th><th>Team</th><th>P(scores)</th><th>&lambda; expected goals</th>
+          <th title="Goals in every appearance we have recorded for this player">Goals recorded</th>
+          <th>Predicted by</th></tr></thead>
         <tbody>
             {% for p in match.players %}
             <tr>
@@ -20,9 +46,25 @@ cached AI commentary. Not an LLM guess - the probability is always computed firs
                 <td class="muted">{{ p.player_team_name }}</td>
                 <td><span class="badge good">{{ '%.0f'|format(p.probability_score * 100) }}%</span></td>
                 <td>{{ '%.2f'|format(p.lambda_expected_goals) }}</td>
+                <td class="muted">
+                  {% if p.totals %}
+                    <strong>{{ p.totals.goals or 0 }}</strong> in {{ p.totals.apps }} apps
+                    <span style="opacity:0.7">({{ '{:,}'.format(p.totals.minutes or 0) }} min)</span>
+                  {% else %}<span title="No appearances recorded for this player yet">&ndash;</span>{% endif %}
+                </td>
+                <td class="muted agent-tag">
+                  {% if p.predicted_by %}{{ p.predicted_by.replace('_', ' ') }}
+                  {% else %}<span title="Made before picks recorded which agent produced them">unattributed</span>{% endif %}
+                </td>
             </tr>
+            {% if p.form %}
+            <tr><td></td><td colspan="5" class="muted form-note">
+              <span class="form-label">{{ p.form.title.split(':')[-1].strip() }}</span> &mdash;
+              {{ p.form.content }}
+            </td></tr>
+            {% endif %}
             {% if p.narrative_explanation %}
-            <tr><td></td><td colspan="4" class="muted">{{ p.narrative_explanation }}</td></tr>
+            <tr><td></td><td colspan="5" class="muted form-note">{{ p.narrative_explanation }}</td></tr>
             {% endif %}
             {% endfor %}
         </tbody>

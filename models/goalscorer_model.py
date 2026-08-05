@@ -97,15 +97,22 @@ def predict_match_goalscorers(conn: sqlite3.Connection, match_id: int, top_n: in
     return predictions[:top_n]
 
 
-def store_goalscorer_predictions(conn: sqlite3.Connection, match_id: int, predictions: list[dict], model_version: str = "v1") -> None:
+# The component credited on the page for a goalscorer pick. Stored per row
+# rather than hardcoded in the template so a pick made under an older pipeline
+# keeps its own attribution instead of being retroactively relabelled.
+PREDICTED_BY = "goalscorer_analyst"
+
+
+def store_goalscorer_predictions(conn: sqlite3.Connection, match_id: int, predictions: list[dict],
+                                 model_version: str = "v1", predicted_by: str = PREDICTED_BY) -> None:
     for p in predictions:
         conn.execute(
             "INSERT INTO player_goal_predictions (match_id, player_id, team_id, lambda_expected_goals, "
-            "probability_score, rank_in_match, model_version) VALUES (?,?,?,?,?,?,?) "
+            "probability_score, rank_in_match, model_version, predicted_by) VALUES (?,?,?,?,?,?,?,?) "
             "ON CONFLICT(player_id, match_id, model_version) DO UPDATE SET "
             "lambda_expected_goals=excluded.lambda_expected_goals, probability_score=excluded.probability_score, "
-            "rank_in_match=excluded.rank_in_match",
+            "rank_in_match=excluded.rank_in_match, predicted_by=excluded.predicted_by",
             (match_id, p["player_id"], p["team_id"], p["lambda_expected_goals"], p["probability_score"],
-             p["rank_in_match"], model_version),
+             p["rank_in_match"], model_version, predicted_by),
         )
     conn.commit()

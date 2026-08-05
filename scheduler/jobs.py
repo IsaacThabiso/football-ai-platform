@@ -16,6 +16,7 @@ from ingestion.odds_ingestion import (
     ingest_oddsapi_io_odds,
     ingest_the_odds_api,
 )
+from ingestion.bzzoiro_player_ingestion import backfill_match_rows
 from ingestion.player_stats_ingestion import ingest_player_stats_for_recent_finished_matches
 from ingestion.research_ingestion import ingest_research_for_upcoming
 from ingestion.results_ingestion import ingest_recent_results
@@ -199,6 +200,11 @@ def job_ingest_squads_and_player_stats():
     # /goalscorers stayed empty.
     logger.info(f"top_scorers: {ingest_top_scorers_for_mapped_competitions()}")
     logger.info(f"player_stats: {ingest_player_stats_for_recent_finished_matches()}")
+    # Dated per-match history for players ingested before per-match rows were
+    # stored. Those players have a season aggregate and nothing else, and an
+    # aggregate cannot be computed as-of a date, so it cannot be used for a
+    # fixture that has not happened yet without leaking future goals into it.
+    logger.info(f"player_match_backfill: {backfill_match_rows()}")
 
 
 def job_retrain_models():
@@ -704,3 +710,52 @@ def job_settle_predictions():
     finally:
         conn.close()
     logger.info(f"settled {settled} predictions")
+    _settle_goalscorer_predictions()
+
+
+def _settle_goalscorer_predictions() -> int:
+    """Grade anytime-goalscorer picks against who actually scored.
+
+    Nothing graded these before: 393 predictions sat at 0 settled, because the
+    only record of who scored was a season aggregate with no match attached.
+    player_match_stats now carries goals per player per match, so a pick is
+    gradeable the moment that row lands.
+
+    An unsettled pick is not a wrong pick, so absence of a row is never read as
+    "did not score" - only a match we actually hold player rows for can settle,
+    otherwise a fixture with no player data would grade every pick as a loss and
+    make the model look far worse than it is.
+    """
+    conn = get_connection()
+    settled = 0
+    try:
+        rows = conn.execute(
+            """
+            SELECT pgp.id, pgp.player_id, pgp.match_id
+            FROM player_goal_predictions pgp
+            JOIN matches m ON m.id = pgp.match_id
+            WHERE pgp.settled_at IS NULL AND m.status = 'FINISHED'
+              AND EXISTS (SELECT 1 FROM player_match_stats pms WHERE pms.match_id = pgp.match_id)
+            """
+        ).fetchall()
+        for r in rows:
+            scored = conn.execute(
+                "SELECT goals FROM player_match_stats WHERE match_id=? AND player_id=?",
+                (r["match_id"], r["player_id"]),
+            ).fetchone()
+            # We hold player rows for this match but none for this player, so he
+            # was not in the squad that played: a pick that did not come off.
+            actual = int((scored["goals"] or 0) > 0) if scored else 0
+            conn.execute(
+                "UPDATE player_goal_predictions SET actual_scored=?, settled_at=datetime('now') WHERE id=?",
+                (actual, r["id"]),
+            )
+            settled += 1
+            if settled % PREDICTION_COMMIT_BATCH == 0:
+                conn.commit()
+        conn.commit()
+    finally:
+        conn.close()
+    if settled:
+        logger.info("settled %d goalscorer prediction(s)", settled)
+    return settled

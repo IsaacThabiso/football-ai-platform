@@ -16,8 +16,9 @@ def goalscorers():
         rows = conn.execute(
             """
             SELECT m.id AS match_id, m.match_date, ht.name AS home_name, at.name AS away_name,
-                   p.name AS player_name, t.name AS player_team_name,
-                   pgp.probability_score, pgp.lambda_expected_goals, pgp.rank_in_match, pgp.narrative_explanation
+                   p.name AS player_name, t.name AS player_team_name, pgp.player_id,
+                   pgp.probability_score, pgp.lambda_expected_goals, pgp.rank_in_match,
+                   pgp.narrative_explanation, pgp.predicted_by
             FROM player_goal_predictions pgp
             JOIN matches m ON m.id = pgp.match_id
             JOIN teams ht ON ht.id = m.home_team_id JOIN teams at ON at.id = m.away_team_id
@@ -28,12 +29,60 @@ def goalscorers():
             """
         ).fetchall()
 
+        # The Goalscorer Analyst's form reading for these fixtures, keyed by the
+        # player it describes. Stored as normal agent findings in match_research
+        # (agents/goalscorer_agent.py), so the page reads them the same way it
+        # would any other agent's work rather than through a private channel.
+        match_ids = {r["match_id"] for r in rows}
+        form_by_player: dict[tuple[int, int], dict] = {}
+        if match_ids:
+            marks = ",".join("?" * len(match_ids))
+            for f in conn.execute(
+                f"SELECT match_id, title, content, source_url, confidence FROM match_research "
+                f"WHERE kind='goalscorer_form' AND match_id IN ({marks})",
+                list(match_ids),
+            ):
+                # source_url is internal://player_match_stats/player/<id> - the
+                # agent's own provenance format, see goalscorer_agent.py.
+                try:
+                    player_id = int(str(f["source_url"]).rsplit("/", 1)[-1])
+                except ValueError:
+                    continue
+                form_by_player[(f["match_id"], player_id)] = dict(f)
+
+        # Running career tally per player, over every appearance we hold. One
+        # grouped query for all of them rather than one per row - the same N+1
+        # the dashboard had to fix.
+        totals: dict[int, dict] = {}
+        player_ids = {r["player_id"] for r in rows}
+        if player_ids:
+            marks = ",".join("?" * len(player_ids))
+            totals = {
+                t["player_id"]: dict(t) for t in conn.execute(
+                    f"SELECT player_id, COUNT(*) AS apps, SUM(goals) AS goals, "
+                    f"       SUM(assists) AS assists, SUM(minutes_played) AS minutes "
+                    f"FROM player_match_stats WHERE player_id IN ({marks}) GROUP BY player_id",
+                    list(player_ids),
+                )
+            }
+
         matches: dict[int, dict] = {}
         for r in rows:
+            player = dict(r)
+            player["form"] = form_by_player.get((r["match_id"], r["player_id"]))
+            player["totals"] = totals.get(r["player_id"])
             matches.setdefault(r["match_id"], {
                 "match_date": r["match_date"], "home_name": r["home_name"], "away_name": r["away_name"], "players": [],
-            })["players"].append(r)
+            })["players"].append(player)
+
+        # What the analyst had to work with, so an empty form column reads as
+        # "not enough history yet" rather than as a broken page.
+        appearances = conn.execute("SELECT COUNT(*) FROM player_match_stats").fetchone()[0]
+        graded = conn.execute(
+            "SELECT COUNT(*) FROM player_goal_predictions WHERE actual_scored IS NOT NULL"
+        ).fetchone()[0]
     finally:
         conn.close()
 
-    return render_template("goalscorers.html", matches=list(matches.values()))
+    return render_template("goalscorers.html", matches=list(matches.values()),
+                           appearances=appearances, graded=graded)
