@@ -112,12 +112,18 @@ SOURCES: list[Source] = [
     ),
     Source(
         "shots", "Shots and accuracy", "Observed play", "match_stats.shots_* / shots_on_target_*",
-        "Added this session. The trainer was already selecting these columns into every "
-        "card-market training row and discarding them - the closest thing here to a "
-        "chance-creation measure, which sits upstream of every goals market.",
+        "The trainer was already selecting these columns into every card-market training "
+        "row and discarding them - the closest thing here to a chance-creation measure, "
+        "which sits upstream of every goals market. Goalkeeping is DERIVED from the same "
+        "rows: a save is a shot on target that did not become a goal. There is no "
+        "per-match keeper data here (player_match_stats is empty, 78 players flagged as "
+        "goalkeepers), but save_rate still separates a side that faces little from one "
+        "that resists well - a distinction conceded-per-game cannot make.",
         ["home_shots_for_avg", "home_sot_for_avg", "home_sot_ratio",
          "away_shots_for_avg", "away_sot_for_avg", "away_sot_ratio",
-         "league_avg_shots_per_team", "league_avg_sot_per_team"],
+         "league_avg_shots_per_team", "league_avg_sot_per_team",
+         "home_sot_against_avg", "home_saves_avg", "home_save_rate",
+         "away_sot_against_avg", "away_saves_avg", "away_save_rate"],
         "SELECT COUNT(*) FROM match_stats WHERE shots_home IS NOT NULL",
         "SELECT source_provider AS provider, COUNT(*) n FROM match_stats "
         "WHERE shots_home IS NOT NULL GROUP BY 1 ORDER BY n DESC",

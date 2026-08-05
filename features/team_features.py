@@ -67,12 +67,22 @@ def _team_stat_rates(conn: sqlite3.Connection, team_id: int, recent_matches: lis
     """
     empty = {"corners_for": None, "corners_against": None, "corner_matches": 0,
              "cards_for": None, "fouls_for": None, "card_matches": 0,
-             "shots_for": None, "sot_for": None, "sot_ratio": None, "reds_for": None}
+             "shots_for": None, "sot_for": None, "sot_ratio": None, "reds_for": None,
+             "sot_against": None, "saves": None, "save_rate": None}
     ids = [r["id"] for r in recent_matches]
     if not ids:
         return empty
     marks = ",".join("?" for _ in ids)
     was_home = {r["id"]: r["home_team_id"] == team_id for r in recent_matches}
+    # Goals this team conceded per match, taken from rows _get_team_matches has
+    # already fetched. Needed to turn shots on target faced into saves, and
+    # reusing them avoids the extra per-match query this module has twice been
+    # burned by.
+    conceded_by_match = {
+        r["id"]: (r["away_score"] if r["home_team_id"] == team_id else r["home_score"])
+        for r in recent_matches
+        if r["home_score"] is not None and r["away_score"] is not None
+    }
 
     corners_for, corners_against = [], []
     for row in conn.execute(
@@ -90,6 +100,13 @@ def _team_stat_rates(conn: sqlite3.Connection, team_id: int, recent_matches: lis
     # them away. Shots on target are the best available proxy for chance
     # creation, which is upstream of every goals market here.
     cards_for, fouls_for, reds_for, shots_for, sot_for = [], [], [], [], []
+    # Goalkeeping, derived rather than fetched. There is no per-match keeper
+    # data anywhere here - player_match_stats is empty and only 78 players are
+    # even known to be goalkeepers - but a save is simply a shot on target that
+    # did not become a goal, and both halves of that are on file for 116,335
+    # matches. It measures the keeper and the defence together, which is what a
+    # team-level model wants anyway.
+    sot_against, saves = [], []
     for row in conn.execute(
         f"SELECT match_id, yellow_cards_home, yellow_cards_away, fouls_home, fouls_away, "
         f"red_cards_home, red_cards_away, shots_home, shots_away, "
@@ -111,6 +128,15 @@ def _team_stat_rates(conn: sqlite3.Connection, team_id: int, recent_matches: lis
             shots_for.append(shots)
         if sot is not None:
             sot_for.append(sot)
+        faced = pick("shots_on_target_away", "shots_on_target_home")
+        if faced is not None:
+            sot_against.append(faced)
+            conceded = conceded_by_match.get(row["match_id"])
+            if conceded is not None:
+                # Clamped at zero: an own goal or a data disagreement can put
+                # goals above shots on target, and a negative save count is not
+                # a thing that happened.
+                saves.append(max(faced - conceded, 0))
 
     mean = lambda xs: sum(xs) / len(xs) if xs else None  # noqa: E731
     return {
@@ -127,6 +153,13 @@ def _team_stat_rates(conn: sqlite3.Connection, team_id: int, recent_matches: lis
         # assumed non-zero - a side can genuinely register no shots in a match.
         "sot_ratio": (sum(sot_for) / sum(shots_for)) if shots_for and sum(shots_for) else None,
         "reds_for": mean(reds_for),
+        "sot_against": mean(sot_against),
+        "saves": mean(saves),
+        # The keeper's actual job: of the shots that were on target, how many
+        # were kept out. A side facing 3 on target and conceding 1 is defending
+        # very differently from one facing 9 and conceding 3, though both
+        # concede at the same rate per match.
+        "save_rate": (sum(saves) / sum(sot_against)) if sot_against and sum(sot_against) else None,
     }
 
 
@@ -619,6 +652,16 @@ def build_match_features(conn: sqlite3.Connection, match_id: int) -> dict:
             else env["league_avg_sot_per_team"] / env["league_avg_shots_per_team"])
         features[f"{side}_reds_for_avg"] = (
             rates["reds_for"] if rates["reds_for"] is not None else 0.075)
+        # Goalkeeping and defensive resistance.
+        features[f"{side}_sot_against_avg"] = (
+            rates["sot_against"] if rates["sot_against"] is not None else env["league_avg_sot_per_team"])
+        features[f"{side}_saves_avg"] = (
+            rates["saves"] if rates["saves"] is not None
+            else max(env["league_avg_sot_per_team"] - env["league_avg_goals_conceded"] / 2, 0.0))
+        # ~0.70 of shots on target are saved across the corpus, so a side with
+        # no record is assumed ordinary rather than assumed leaky.
+        features[f"{side}_save_rate"] = (
+            rates["save_rate"] if rates["save_rate"] is not None else 0.70)
 
     # Market-implied probabilities. None where the match has no priced odds;
     # the neutral substitutes below are paired with has_market_odds so the model
@@ -687,6 +730,14 @@ FEATURE_COLUMNS = [
     "home_shots_for_avg", "home_sot_for_avg", "home_sot_ratio", "home_reds_for_avg",
     "away_shots_for_avg", "away_sot_for_avg", "away_sot_ratio", "away_reds_for_avg",
     "league_avg_shots_per_team", "league_avg_sot_per_team",
+    # Goalkeeping, derived: a save is a shot on target that did not become a
+    # goal. There is no per-match keeper data here - player_match_stats is empty
+    # and only 78 players are even flagged as goalkeepers - but both halves of
+    # that subtraction are on file for 116,335 matches. save_rate separates a
+    # side that faces little from one that resists well, which conceded-per-game
+    # alone cannot.
+    "home_sot_against_avg", "home_saves_avg", "home_save_rate",
+    "away_sot_against_avg", "away_saves_avg", "away_save_rate",
     # Half-time form. 176,353 matches carry a half-time score, and until now
     # fh_over_05, fh_over_15, sh_over_05 and sh_over_15 were trained AND served
     # on full-time goals form alone - a side that plays cagey first halves was

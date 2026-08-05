@@ -32,6 +32,8 @@ import numpy as np
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import StandardScaler
 
 logger = logging.getLogger(__name__)
 
@@ -87,7 +89,22 @@ class MarketModel:
         X_calib, y_calib = X[n_train:n_train + n_calib], y[n_train:n_train + n_calib]
         X_test, y_test = X[n_train + n_calib:], y[n_train + n_calib:]
 
-        base = LogisticRegression(max_iter=3000)
+        # Standardise before fitting. The features span wildly different scales -
+        # referee_matches runs into the hundreds, shots into the tens, while
+        # every streak and implied probability sits in [0,1] - and lbfgs on
+        # unscaled inputs of that spread does not converge: the retrain logged
+        # ConvergenceWarning after 3,000 iterations, meaning those models were
+        # underfit relative to what the same data supports.
+        #
+        # A Pipeline rather than a bare scaler, so the transform is fitted on
+        # the TRAIN slice only and travels with the model. Scaling on all rows
+        # first would leak the holdout's distribution into training, and a
+        # scaler that is not saved alongside the estimator makes every later
+        # predict_proba silently wrong.
+        base = Pipeline([
+            ("scale", StandardScaler()),
+            ("lr", LogisticRegression(max_iter=3000)),
+        ])
         base.fit(X_train, y_train)
 
         # Calibration needs both classes present in the calibration slice - a
