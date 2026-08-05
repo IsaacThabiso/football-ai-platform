@@ -66,3 +66,8 @@ web.lock
 football.train-snapshot.db*
 retrain.log
 .retrain_before.json
+
+# Boot log from main.py when run directly rather than under a host.
+main_boot.log
+feature_backfill.log
+retrain.log

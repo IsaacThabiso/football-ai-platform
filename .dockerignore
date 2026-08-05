@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.git/
+_legacy_backup/
+# Backups, logs and live process state - none of it belongs in an image, and
+# football.pre-merge-*.db alone is 1.3GB.
+football.pre-merge-*.db
+football.train-snapshot.db
+*.log
+*.lock
+scheduler.liveness.json
+.env

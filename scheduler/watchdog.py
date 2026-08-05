@@ -66,7 +66,13 @@ STARTUP_GRACE_SECONDS = 60
 # is alive but cannot reach the database serves 500s on every page while its pid
 # looks perfectly healthy.
 WEB_LOCK_PATH = ROOT / "web.lock"
-WEB_HEALTH_URL = os.environ.get("WEB_HEALTH_URL", "http://127.0.0.1:8000/api/v1/health")
+# Derived from the same port the server binds, so a host that injects PORT does
+# not leave the watchdog health-checking 8000 while the site listens elsewhere -
+# which would look like a permanently unhealthy web tier and restart it forever.
+# Always 127.0.0.1 regardless of WEB_HOST: this is a loopback check from inside
+# the same container, not a public probe.
+_WEB_PORT = os.environ.get("PORT") or os.environ.get("WEB_PORT") or "8000"
+WEB_HEALTH_URL = os.environ.get("WEB_HEALTH_URL", f"http://127.0.0.1:{_WEB_PORT}/api/v1/health")
 WEB_HEALTH_TIMEOUT_SECONDS = 10
 
 # Consecutive failed health checks before a restart. One failure is a request

@@ -42,7 +42,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 logger = logging.getLogger(__name__)
 
 HOST = os.environ.get("WEB_HOST", "127.0.0.1")
-PORT = int(os.environ.get("WEB_PORT", "8000"))
+# PORT first: Heroku, Railway, Render and Fly all inject it and route to
+# whatever they chose, so honouring WEB_PORT over it would make the app
+# unreachable on exactly the hosts that set it. WEB_PORT stays for local runs
+# and for hosts that inject nothing.
+PORT = int(os.environ.get("PORT") or os.environ.get("WEB_PORT") or "8000")
 
 # Enough to keep a slow page from blocking the rest, small enough that they
 # cannot all pile onto SQLite at once - reads are concurrent under WAL, but the
