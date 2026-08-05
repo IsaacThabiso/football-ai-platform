@@ -298,7 +298,11 @@ def job_self_check():
     try:
         checks = {
             "fixtures added (24h)": "SELECT COUNT(*) FROM matches WHERE created_at > datetime('now','-1 day')",
-            "results settled (24h)": "SELECT COUNT(*) FROM predictions WHERE settled_at > datetime('now','-1 day')",
+            # actual_outcome IS NOT NULL, so a burst of ABANDONED predictions
+            # cannot masquerade as settlement activity - the point of this check
+            # is whether results are being graded, not whether rows are moving.
+            "results settled (24h)": "SELECT COUNT(*) FROM predictions "
+                                     "WHERE settled_at > datetime('now','-1 day') AND actual_outcome IS NOT NULL",
             "odds fetched (48h)": "SELECT COUNT(*) FROM odds WHERE fetched_at > datetime('now','-2 day')",
             "research stored (24h)": "SELECT COUNT(*) FROM match_research WHERE fetched_at > datetime('now','-1 day')",
             "agent runs (24h)": "SELECT COUNT(*) FROM agent_runs WHERE ran_at > datetime('now','-1 day')",
@@ -592,6 +596,18 @@ def job_generate_predictions():
     logger.info(f"generated predictions for {n_matches} matches")
 
 
+# After this long, a statistic that has not arrived is not going to. Corners and
+# match_stats come almost entirely from football-data.co.uk, which publishes a
+# season file within days - so a fortnight is generous, not tight.
+#
+# Without a cutoff these rows accumulate forever and are re-read on every pass:
+# measured at 2,095 predictions on finished matches, re-queried every 30 minutes
+# and re-failing on each, because market.outcome() raises when the statistic it
+# needs is missing. Abandoning them makes the settlement backlog mean something
+# again - a rising number becomes a real signal rather than a constant.
+SETTLEMENT_ABANDON_DAYS = 14
+
+
 def job_settle_predictions():
     conn = get_connection()
     settled = 0
@@ -644,6 +660,26 @@ def job_settle_predictions():
             if settled % PREDICTION_COMMIT_BATCH == 0:
                 conn.commit()
         conn.commit()
+
+        # AFTER the settling pass, never before: a row old enough to abandon may
+        # still have had its statistic arrive on this very cycle, and abandoning
+        # first would throw away a result we could have graded.
+        #
+        # Marked, not deleted. The prediction was really made, and removing the
+        # record would flatter every accuracy figure by quietly dropping the
+        # fixtures nobody could grade. actual_outcome stays NULL, which is what
+        # keeps these out of model_auditor's sample.
+        abandoned = conn.execute(
+            "UPDATE predictions SET settled_at=datetime('now') "
+            "WHERE settled_at IS NULL AND actual_outcome IS NULL AND match_id IN ("
+            "  SELECT m.id FROM matches m WHERE m.status='FINISHED' "
+            "  AND m.match_date < datetime('now', ?))",
+            (f"-{SETTLEMENT_ABANDON_DAYS} days",),
+        ).rowcount
+        if abandoned:
+            conn.commit()
+            logger.warning("settle: abandoned %d prediction(s) on matches finished over %d days ago - "
+                           "the statistic they need never arrived", abandoned, SETTLEMENT_ABANDON_DAYS)
     finally:
         conn.close()
     logger.info(f"settled {settled} predictions")
