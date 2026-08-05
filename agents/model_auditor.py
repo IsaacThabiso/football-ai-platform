@@ -32,6 +32,11 @@ MAX_LIVE_CALIBRATION_ERROR = 0.10
 # sampling noise, on a sample of at least MIN_SETTLED_TO_JUDGE.
 MAX_AUC_DROP = 0.05
 
+# Fewest cases of the rarer outcome before a rank statistic is worth reading.
+# Below this, AUC swings on a single result: team_10plus scored 0.642 on THREE
+# positives in 495 settled predictions, which says nothing about the model.
+MIN_MINORITY_CLASS = 10
+
 # Below this the model ranks matches WORSE than random - its output is actively
 # misleading, not merely weak, and there is no threshold argument to have about
 # it. This is the only condition that triggers automatic retirement.
@@ -112,6 +117,34 @@ def audit(days: int = 60, retire: bool = False) -> dict:
             entry["verdict"] = "too few settled to judge"
             report[market] = entry
             continue
+        n_positive = sum(y for _, y in pairs)
+        entry["n_positive"] = n_positive
+
+        # A market whose outcome never varied cannot be judged at all. AUC is
+        # undefined without both classes, every other statistic is trivially
+        # satisfied, and the market therefore reported "healthy" - which is how
+        # both_10plus ("both teams score 10+") sat on the page looking fine on
+        # 495 settled predictions in which the event never once happened.
+        #
+        # Saying so is the point. Accuracy on a near-zero base rate is
+        # meaningless in the direction that flatters: always answering "no"
+        # scores 100% here, exactly the trap base_market_model.py's own
+        # docstring warns about. Unmeasured must never render as passing.
+        if n_positive == 0 or n_positive == n:
+            entry["verdict"] = (f"the outcome never varied across {n} settled predictions "
+                                f"- nothing to judge the ranking against")
+            entry["judgeable"] = False
+            entry["observed_rate"] = round(n_positive / n, 4)
+            entry["predicted_mean"] = round(sum(p for p, _ in pairs) / n, 4)
+            report[market] = entry
+            continue
+
+        # Both classes present, but too few of the rarer one for a rank
+        # statistic to mean anything. team_10plus scored 0.642 on THREE positive
+        # cases in 495 - a number that moves wildly on one result.
+        if min(n_positive, n - n_positive) < MIN_MINORITY_CLASS:
+            entry["judgeable"] = False
+
         predicted_mean = sum(p for p, _ in pairs) / n
         observed_rate = sum(y for _, y in pairs) / n
         entry["predicted_mean"] = round(predicted_mean, 3)
@@ -133,8 +166,15 @@ def audit(days: int = 60, retire: bool = False) -> dict:
                 problems.append(f"AUC {live_auc:.3f} live against {registry_row['roc_auc']:.3f} at training")
         if live_auc is not None and live_auc < 0.5:
             problems.append(f"live AUC {live_auc:.3f} is worse than a coin flip")
-        entry["verdict"] = "; ".join(problems) if problems else "healthy"
-        entry["degraded"] = bool(problems)
+        if entry.get("judgeable") is False:
+            minority = min(n_positive, n - n_positive)
+            entry["verdict"] = (f"only {minority} of {n} settled predictions went the rarer way "
+                                f"- the ranking figure is noise at that sample")
+            entry["degraded"] = False
+        else:
+            entry["judgeable"] = True
+            entry["verdict"] = "; ".join(problems) if problems else "healthy"
+            entry["degraded"] = bool(problems)
         report[market] = entry
 
     degraded = [m for m, e in report.items() if e.get("degraded")]

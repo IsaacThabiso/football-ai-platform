@@ -192,3 +192,70 @@ class TestAuditIsReadOnlyByDefault:
         assert model_auditor.audit(retire=True)["retired"] == ["over_25"]
         assert db_conn.execute(
             "SELECT is_active FROM model_registry WHERE market='over_25'").fetchone()[0] == 0
+
+
+class TestUnmeasurableIsNotHealthy:
+    """A flattering number must never render as a passing one.
+
+    both_10plus ("both teams score 10+") had 495 settled predictions in which
+    the event happened ZERO times. AUC is undefined without both classes, every
+    other check is trivially satisfied, and the market therefore reported
+    "healthy" - while always answering "no" would score 100%. That is the exact
+    base-rate trap base_market_model.py's docstring warns about, rendered as a
+    pass.
+    """
+
+    def _settle(self, db_conn, market, n, positives):
+        from tests.conftest import make_league, make_match, make_team
+        league_id = make_league(db_conn)
+        home = make_team(db_conn, f"H{market}", league_id)
+        away = make_team(db_conn, f"A{market}", league_id)
+        for i in range(n):
+            mid = make_match(db_conn, league_id, home, away, f"2026-01-01T{i % 24:02d}:00:00Z",
+                             home_score=1, away_score=1)
+            db_conn.execute(
+                "INSERT INTO predictions (match_id, market, model_name, model_version, "
+                "predicted_probability, actual_outcome, settled_at) "
+                "VALUES (?,?,?,?,?,?,datetime('now'))",
+                (mid, market, market, "v1", 0.02, 1 if i < positives else 0))
+        db_conn.commit()
+
+    def test_an_outcome_that_never_happened_is_unmeasurable(self, db_conn, monkeypatch):
+        from agents import model_auditor
+        self._settle(db_conn, "both_10plus", 495, positives=0)
+        monkeypatch.setattr(model_auditor, "get_connection", lambda: _NonClosing(db_conn))
+
+        entry = model_auditor.audit()["markets"]["both_10plus"]
+        assert entry["judgeable"] is False
+        assert entry["verdict"] != "healthy"
+        assert "never varied" in entry["verdict"]
+
+    def test_a_handful_of_positives_is_unmeasurable(self, db_conn, monkeypatch):
+        """team_10plus scored AUC 0.642 on THREE positive cases in 495 - a
+        number that moves wildly on one result."""
+        from agents import model_auditor
+        self._settle(db_conn, "team_10plus", 495, positives=3)
+        monkeypatch.setattr(model_auditor, "get_connection", lambda: _NonClosing(db_conn))
+
+        entry = model_auditor.audit()["markets"]["team_10plus"]
+        assert entry["judgeable"] is False
+        assert "rarer way" in entry["verdict"]
+
+    def test_a_balanced_market_is_still_judged_normally(self, db_conn, monkeypatch):
+        from agents import model_auditor
+        self._settle(db_conn, "home_win", 400, positives=180)
+        monkeypatch.setattr(model_auditor, "get_connection", lambda: _NonClosing(db_conn))
+
+        entry = model_auditor.audit()["markets"]["home_win"]
+        assert entry["judgeable"] is True
+        assert entry["live_auc"] is not None
+
+    def test_an_unmeasurable_market_is_never_auto_retired(self, db_conn):
+        """Retiring on a number that cannot mean anything would take a working
+        market off the site for no reason."""
+        from agents import model_auditor
+        db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) "
+                        "VALUES ('both_10plus', 0.61, 1)")
+        db_conn.commit()
+        report = {"both_10plus": {"live_auc": None, "settled": 495, "judgeable": False}}
+        assert model_auditor.retire_worse_than_random(report, db_conn) == []

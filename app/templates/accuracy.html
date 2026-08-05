@@ -34,6 +34,7 @@
     <tr>
       <th>Market</th><th></th>
       <th class="num">Settled</th>
+      <th class="num" title="How many of those settled predictions the event actually happened in. A market where this is near 0 or near the settled count cannot be judged - always guessing the common answer scores almost perfectly.">Happened</th>
       <th class="num">Live AUC</th>
       <th class="num">Trained AUC</th>
       <th class="num">Predicted</th>
@@ -53,7 +54,14 @@
       </td>
       <td class="num">{{ '{:,}'.format(r.settled) }}</td>
       <td class="num">
-        {% if r.live_auc is not none %}
+        {% if r.n_positive is not none %}
+          {{ '{:,}'.format(r.n_positive) }}
+          {% if r.settled %}<span class="muted">({{ '%.1f'|format(100 * r.n_positive / r.settled) }}%)</span>{% endif %}
+        {% else %}<span class="muted">-</span>{% endif %}
+      </td>
+      <td class="num">
+        {% if not r.judgeable %}<span class="muted" title="{{ r.verdict }}">unmeasurable</span>
+        {% elif r.live_auc is not none %}
           <span class="badge {{ 'bad' if r.live_auc < worse_than_random else ('warn' if r.live_auc < 0.55 else 'good') }}">
             {{ '%.3f'|format(r.live_auc) }}</span>
         {% else %}<span class="muted">-</span>{% endif %}
@@ -80,7 +88,14 @@
       average is worse than being uninformative.</li>
     <li><strong>Trained AUC</strong> is what the model scored on held-out data when it was built. A live
       figure well below it means the world moved, not that the training was wrong.</li>
-    <li>Greyed rows have too few settled results to judge yet.</li>
+    <li><strong>Happened</strong> is how often the event actually occurred. This is the column that
+      stops a flattering number being mistaken for a good model: <code>both_10plus</code> has 495
+      settled predictions and the event happened <em>zero</em> times, so always answering &ldquo;no&rdquo;
+      scores 100% and means nothing. Such markets now read <em>unmeasurable</em> instead of
+      &ldquo;healthy&rdquo;. The same applies when the rarer outcome occurs only a handful of times &mdash;
+      an AUC built on 3 cases moves on a single result.</li>
+    <li>Greyed rows cannot be judged yet: too few settled results, or too little variation in them.
+      Not passing &mdash; <em>unmeasured</em>.</li>
   </ul>
 </div>
 {% endblock %}

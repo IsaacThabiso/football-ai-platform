@@ -64,15 +64,20 @@ def accuracy():
             "n_train": reg["n_train"] if reg else None,
             "trained_auc": reg["roc_auc"] if reg else None,
             "settled": settled,
+            "n_positive": entry.get("n_positive"),
             "live_auc": entry.get("live_auc"),
             "predicted_mean": entry.get("predicted_mean"),
             "observed_rate": entry.get("observed_rate"),
             "calibration_error": entry.get("calibration_error"),
             "verdict": entry.get("verdict", "no settled predictions yet"),
             "degraded": entry.get("degraded", False),
-            # The distinction the site never made: a market with too few settled
-            # results is not passing, it is unmeasured - an unfalsifiable claim.
-            "judgeable": settled >= MIN_SETTLED_TO_JUDGE,
+            # Two ways to be unmeasured, and both used to render as passing:
+            # too few settled results, OR enough results in which the outcome
+            # barely varied. both_10plus had 495 settled predictions and ZERO
+            # positive cases - always answering "no" scores 100% - and the page
+            # called it healthy. The auditor decides the second condition; this
+            # only has to stop treating "no problems found" as "fine".
+            "judgeable": settled >= MIN_SETTLED_TO_JUDGE and entry.get("judgeable", False),
         })
 
     # Worst first: the reason to open this page is to find what is broken.
