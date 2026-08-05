@@ -240,6 +240,15 @@ CREATE TABLE IF NOT EXISTS match_stats (
     yellow_cards_away INTEGER,
     red_cards_home INTEGER,
     red_cards_away INTEGER,
+    -- Team-level expected goals and chance quality, from the same Bzzoiro
+    -- per-event payload that already supplies the columns above. xG is the
+    -- strongest single predictor of future scoring in the public literature and
+    -- the platform had none: the registry's only `xg` provider is SportMonks,
+    -- for which no key is configured.
+    expected_goals_home REAL,
+    expected_goals_away REAL,
+    big_chances_home INTEGER,
+    big_chances_away INTEGER,
     source_provider TEXT,
     fetched_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
@@ -684,6 +693,14 @@ def _migrate_additive_columns(conn: sqlite3.Connection) -> None:
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(player_season_stats)")}
     if "minutes_played" not in existing:
         conn.execute("ALTER TABLE player_season_stats ADD COLUMN minutes_played INTEGER")
+
+    # Team xG and chance quality, from the per-event payload corners already
+    # fetches. See the note on the match_stats definition above.
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(match_stats)")}
+    for column, ddl in (("expected_goals_home", "REAL"), ("expected_goals_away", "REAL"),
+                        ("big_chances_home", "INTEGER"), ("big_chances_away", "INTEGER")):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE match_stats ADD COLUMN {column} {ddl}")
 
     # Which component produced a goalscorer pick, so the page can attribute it
     # instead of presenting an unsourced number. Distinct from model_version:

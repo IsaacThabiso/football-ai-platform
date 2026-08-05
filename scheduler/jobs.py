@@ -17,6 +17,7 @@ from ingestion.odds_ingestion import (
     ingest_the_odds_api,
 )
 from ingestion.bzzoiro_player_ingestion import backfill_match_rows
+from ingestion.match_stats_ingestion import ingest_match_stats_for_finished_matches
 from ingestion.player_stats_ingestion import ingest_player_stats_for_recent_finished_matches
 from ingestion.research_ingestion import ingest_research_for_upcoming
 from ingestion.results_ingestion import ingest_recent_results
@@ -68,6 +69,14 @@ def job_update_results():
 
 
 def job_ingest_corners():
+    # Full match statistics FIRST. It reads the same Bzzoiro per-event endpoint
+    # the corners pass uses, and validates corners out of the same response - so
+    # running it first means the corners pass below has less left to fetch, not
+    # more. Detailed stats covered only 4.3% of matches finished in the last
+    # week against 54.8% all-time, because the all-time figure comes from
+    # football-data.co.uk season files and nothing was collecting stats as
+    # matches actually finished.
+    logger.info(f"match_stats: {ingest_match_stats_for_finished_matches()}")
     logger.info(f"corners: {ingest_corners_for_finished_matches()}")
 
 

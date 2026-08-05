@@ -77,8 +77,12 @@ JOBS: tuple[Job, ...] = (
         IntervalTrigger(minutes=30), max_runtime=20 * MINUTE, expected_interval=30 * MINUTE),
     Job("settle_predictions", jobs.job_settle_predictions,
         IntervalTrigger(minutes=30), max_runtime=30 * MINUTE, expected_interval=30 * MINUTE),
+    # Now fetches full match statistics as well as corners, from the same
+    # per-event endpoint - so it makes roughly the same number of requests but
+    # keeps every statistic in the response instead of only corner_kicks. The
+    # budget is raised because it writes two tables over up to 250 matches.
     Job("ingest_corners", jobs.job_ingest_corners,
-        IntervalTrigger(minutes=45), max_runtime=30 * MINUTE, expected_interval=45 * MINUTE),
+        IntervalTrigger(minutes=45), max_runtime=40 * MINUTE, expected_interval=45 * MINUTE),
     # Measured at 5.5 minutes over 418 fixtures and growing with the match
     # table, so the budget is deliberately far above the observed time - this is
     # the specific job whose honest 5-minute run used to read as a hang.
