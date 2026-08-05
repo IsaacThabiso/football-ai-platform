@@ -49,30 +49,45 @@ def dashboard():
         # One aggregate query for every team's finished-match count, rather than
         # two counts per fixture - the per-fixture version took 33s across a
         # 200-row dashboard.
-        history_counts = finished_match_counts(conn)
+        # Scoped to the teams on this page. Unscoped it aggregates 225,214
+        # matches across 4,472 teams - 23.9 seconds measured, for about 400 of
+        # them.
+        history_counts = finished_match_counts(
+            conn, [m["home_team_id"] for m in matches] + [m["away_team_id"] for m in matches])
 
         markets = market_registry.by_category(category)
         market_names = [m.name for m in markets]
 
+        # Every fixture's predictions in ONE query, not one query per fixture.
+        # The per-fixture version ran a windowed scan over 27,004 predictions
+        # 200 times and took the dashboard to 49 seconds - past the point where
+        # a deploy host's load balancer returns 502 instead of the page. It is
+        # the same N+1 the comment above records fixing for history counts, left
+        # in place one loop further down.
+        by_match: dict[int, dict[str, float]] = {}
+        if market_names and matches:
+            match_ids = [m["id"] for m in matches]
+            id_marks = ",".join("?" * len(match_ids))
+            market_marks = ",".join("?" * len(market_names))
+            for p in conn.execute(
+                f"""
+                SELECT match_id, market, predicted_probability FROM (
+                    SELECT match_id, market, predicted_probability,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY match_id, market ORDER BY created_at DESC) AS rn
+                    FROM predictions
+                    WHERE match_id IN ({id_marks}) AND market IN ({market_marks})
+                ) WHERE rn = 1
+                """,
+                match_ids + market_names,
+            ):
+                by_match.setdefault(p["match_id"], {})[p["market"]] = p["predicted_probability"]
+
         rows = []
         for match in matches:
-            pred_map = {}
-            if market_names:
-                placeholders = ",".join("?" * len(market_names))
-                preds = conn.execute(
-                    f"""
-                    SELECT market, predicted_probability FROM (
-                        SELECT market, predicted_probability,
-                               ROW_NUMBER() OVER (PARTITION BY market ORDER BY created_at DESC) AS rn
-                        FROM predictions WHERE match_id=? AND market IN ({placeholders})
-                    ) WHERE rn = 1
-                    """,
-                    [match["id"]] + market_names,
-                ).fetchall()
-                pred_map = {p["market"]: p["predicted_probability"] for p in preds}
             rows.append({
                 "match": match,
-                "predictions": pred_map,
+                "predictions": by_match.get(match["id"], {}),
                 # Number of finished matches behind the weaker side's features.
                 # A model trained on form averages cannot say much about a team
                 # with three prior results, and the page should not present that

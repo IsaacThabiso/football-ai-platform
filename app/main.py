@@ -12,6 +12,15 @@ def create_app() -> Flask:
     app = Flask(__name__)
     init_db()
 
+    # Registers every provider adapter with core.orchestrator. Without it
+    # `_clients` is empty in this process and orchestrator.call() returns
+    # `no_provider_available` for everything - which is exactly what /star-
+    # predictions was showing under "AI analysis unavailable", with four
+    # perfectly good LLM providers configured. The scheduler imports this
+    # transitively through the ingestion pipelines, so the failure appeared only
+    # on the web tier, where nothing else calls a provider.
+    import ingestion.providers  # noqa: F401
+
     from app.routes.accuracy import bp as accuracy_bp
     from app.routes.admin import bp as admin_bp
     from app.routes.api import bp as api_bp
@@ -36,9 +45,12 @@ def create_app() -> Flask:
     app.register_blueprint(star_predictions_bp)
     app.register_blueprint(api_bp)
 
-    # Kicked off in the background so the first visitor to /features does not
-    # wait ~53 seconds for aggregates over every odds and match row.
-    from app.routes.features import warm_cache
-    warm_cache()
+    # Kicked off in the background so the first visitor does not wait ~53
+    # seconds on /features, or ~16 on /leagues, for aggregates over every odds
+    # and match row.
+    from app.routes.features import warm_cache as warm_features
+    from app.routes.leagues import warm_cache as warm_leagues
+    warm_features()
+    warm_leagues()
 
     return app

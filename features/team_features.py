@@ -560,24 +560,39 @@ def _standings_rank(conn: sqlite3.Connection, league_id: int | None, team_id: in
     }
 
 
-def finished_match_counts(conn: sqlite3.Connection) -> dict[int, int]:
-    """Finished-match count for every team, in ONE query.
+def finished_match_counts(conn: sqlite3.Connection, team_ids: list[int] | None = None) -> dict[int, int]:
+    """Finished-match count per team, in ONE query.
 
     The per-match version below issues two counts per fixture, which is fine for
-    a single page but took 33 seconds across a 200-fixture dashboard. This is
-    the same batching already used in app/routes/value_bets.py, where the
-    per-row version made that page hang for minutes.
+    a single page but took 33 seconds across a 200-fixture dashboard. Batching
+    fixed that and left a second problem behind: with no `team_ids`, this
+    aggregates every one of 225,214 finished matches across all 4,472 teams, and
+    measured at 23.9 seconds it became the single slowest thing on the
+    dashboard - which the page then used for about 400 teams.
+
+    Pass the teams actually on screen. Counting the whole corpus to answer a
+    question about 400 of them is the same shape of waste as the N+1 it
+    replaced, just in the opposite direction.
     """
+    where = "status='FINISHED' AND home_score IS NOT NULL"
+    params: list = []
+    if team_ids:
+        unique = sorted(set(team_ids))
+        marks = ",".join("?" * len(unique))
+        home_where = f"{where} AND home_team_id IN ({marks})"
+        away_where = f"{where} AND away_team_id IN ({marks})"
+        params = unique + unique
+    else:
+        home_where = away_where = where
+
     return {
         row["team_id"]: row["c"]
         for row in conn.execute(
             "SELECT team_id, COUNT(*) AS c FROM ("
-            "  SELECT home_team_id AS team_id FROM matches"
-            "   WHERE status='FINISHED' AND home_score IS NOT NULL"
+            f"  SELECT home_team_id AS team_id FROM matches WHERE {home_where}"
             "  UNION ALL"
-            "  SELECT away_team_id FROM matches"
-            "   WHERE status='FINISHED' AND home_score IS NOT NULL"
-            ") GROUP BY team_id"
+            f"  SELECT away_team_id FROM matches WHERE {away_where}"
+            ") GROUP BY team_id", params
         )
     }
 
