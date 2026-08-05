@@ -45,22 +45,64 @@ def _find_match(conn, home_name: str, away_name: str, near_date: str | None = No
     computed from a different match.
     """
     home_n, away_n = normalize(home_name), normalize(away_name)
-    query = (
-        "SELECT m.id, m.match_date, ht.name AS home_name, at.name AS away_name FROM matches m "
-        "JOIN teams ht ON ht.id = m.home_team_id JOIN teams at ON at.id = m.away_team_id "
-        "WHERE m.status IN ('SCHEDULED', 'LIVE') "
-    )
-    params = []
+    rows = _open_fixtures(conn)
     if near_date:
-        query += "AND date(m.match_date) BETWEEN date(?, '-1 day') AND date(?, '+1 day') "
-        params += [near_date, near_date]
-    rows = conn.execute(query, params).fetchall()
+        rows = [r for r in rows if _within_a_day(r["match_date"], near_date)]
 
     for row in rows:
         if normalize(row["home_name"]) == home_n and normalize(row["away_name"]) == away_n:
             return row["id"]
 
     return _fuzzy_find_match(rows, home_name, away_name)
+
+
+# Open fixtures, fetched once per ingestion run rather than once per event.
+#
+# This query was inside _find_match, so a provider returning a few hundred
+# events ran it a few hundred times - each one joining matches to teams twice
+# and returning every scheduled fixture, only for the caller to scan the result
+# in Python and throw it away. ingest_odds took 1,561 seconds, and a slow odds
+# pass is not a cosmetic problem: it is the job that has to finish before the
+# strongest feature the models have reaches an upcoming fixture.
+#
+# Deliberately a plain module-level cache with an explicit reset rather than a
+# TTL. An ingestion run is short and its fixture list does not change underneath
+# it; a TTL would add a second thing to reason about for no gain.
+_FIXTURE_CACHE: list | None = None
+
+
+def reset_fixture_cache() -> None:
+    """Call at the start of an ingestion run, so a long-lived process does not
+    match against a stale fixture list."""
+    global _FIXTURE_CACHE
+    _FIXTURE_CACHE = None
+
+
+def _open_fixtures(conn) -> list:
+    global _FIXTURE_CACHE
+    if _FIXTURE_CACHE is None:
+        _FIXTURE_CACHE = conn.execute(
+            "SELECT m.id, m.match_date, ht.name AS home_name, at.name AS away_name FROM matches m "
+            "JOIN teams ht ON ht.id = m.home_team_id JOIN teams at ON at.id = m.away_team_id "
+            "WHERE m.status IN ('SCHEDULED', 'LIVE')"
+        ).fetchall()
+    return _FIXTURE_CACHE
+
+
+def _within_a_day(match_date: str | None, near_date: str) -> bool:
+    """Same +/-1 day window the SQL used, applied in Python now the rows are
+    already in hand. Kick-off times cross midnight in either direction depending
+    on the provider's timezone, which is why it is a day either side and not an
+    exact match."""
+    if not match_date:
+        return False
+    from datetime import date, timedelta
+    try:
+        theirs = date.fromisoformat(near_date[:10])
+        ours = date.fromisoformat(str(match_date)[:10])
+    except ValueError:
+        return False
+    return abs((ours - theirs).days) <= 1
 
 
 def _fuzzy_find_match(rows, home_name: str, away_name: str):
@@ -233,6 +275,8 @@ def _oddsapi_io_market_label(meta: dict) -> str:
 
 
 def ingest_oddsapi_io_odds(days_ahead: int = ODDS_HORIZON_DAYS) -> int:
+    # Fresh fixture list for this run; see _open_fixtures.
+    reset_fixture_cache()
     conn = get_connection()
     count = 0
     try:
@@ -290,6 +334,8 @@ def ingest_odds_api_io_odds() -> int:
     (moneyline: home/draw/away keys, BTTS: yes/no keys) - rows with a 'label'
     key (Correct Score and similar) are skipped rather than guessed at,
     since their shape wasn't confirmed against a real response."""
+    # Fresh fixture list for this run; see _open_fixtures.
+    reset_fixture_cache()
     conn = get_connection()
     count = 0
     try:
@@ -343,6 +389,8 @@ def ingest_bzzoiro_odds(limit: int = 200) -> int:
     outcome_name, decimal_odds, bookmaker_slug}]} - the same class of
     guessed-field bug this provider's fixtures parser had.
     """
+    # Fresh fixture list for this run; see _open_fixtures.
+    reset_fixture_cache()
     conn = get_connection()
     count = 0
     try:
