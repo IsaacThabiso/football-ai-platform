@@ -366,7 +366,12 @@ providers:
     auth: {type: header, name: "Authorization", prefix: "Bearer "}
     capabilities: [web_search]
     limits: []
-    priority: 0
+    # Demoted from priority 0. It outranked every working search provider
+    # while its TLS certificate fails verification, so it returned ok with an
+    # EMPTY payload and every web_search call wasted a round-trip on it first
+    # - which recorded ten leagues as having no country when nothing had
+    # actually looked. A best_effort provider must never outrank an active one.
+    priority: 90
     status: best_effort
     test_endpoint: "/search?q=football"
     notes: "User labels this 'unknown football API'. test_api_keys.py got a connection failure (host unreachable) on both known base URLs - likely defunct/renamed. Not depended on."

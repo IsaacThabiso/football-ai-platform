@@ -165,6 +165,23 @@ def job_refresh_features():
     return result
 
 
+def job_resolve_entities():
+    """Settle identity questions using idle search capacity.
+
+    Name matching, not quota, has repeatedly been the binding constraint here -
+    Kaggle matched 230 of 796 clubs, Wikidata 38 of 60, and 96 leagues sat at
+    country 'Unknown' holding 69,347 matches. Six search providers meanwhile sit
+    at ~10% of capacity.
+
+    Bounded per pass and permanently cached, so the backlog is worked through
+    over days rather than in a burst that empties a monthly budget.
+    """
+    from ingestion.entity_resolver import resolve_league_countries
+    result = resolve_league_countries()
+    logger.info(f"entity_resolver: {result}")
+    return result
+
+
 def job_run_agents():
     """Specialist agents (currently lineup/availability) over near-term
     fixtures. Separate from job_ingest_match_research because it targets

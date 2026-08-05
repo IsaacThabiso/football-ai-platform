@@ -431,6 +431,42 @@ CREATE TABLE IF NOT EXISTS match_features (
     computed_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Answers to "which entity is this, really" - cached forever.
+--
+-- Name matching, not quota, has been the binding constraint again and again:
+-- Kaggle matched 230 of 796 clubs, so 566 teams have no squad data; Wikidata
+-- matched 38 of 60 and refused 12 as ties ("Bournemouth F.C." vs "AFC
+-- Bournemouth"); 96 leagues sit at country 'Unknown' holding 69,347 matches.
+-- Search providers can settle those, and they sit at ~10% of capacity.
+--
+-- Cached because a club's identity does not change. Asking twice spends a
+-- provider call to learn something already known, and the whole point of using
+-- the idle keys is that they stay idle enough to be there when needed.
+--
+-- FAILURES ARE CACHED TOO, with a shorter life. A question that returned
+-- nothing will usually keep returning nothing, and re-asking it on every pass
+-- is how a bounded budget gets spent entirely on the unanswerable.
+CREATE TABLE IF NOT EXISTS entity_resolutions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- What KIND of thing was being identified: 'team_country', 'league_country',
+    -- 'team_alias', 'venue'. Kept open rather than constrained, so a new
+    -- resolver does not need a migration.
+    kind TEXT NOT NULL,
+    query TEXT NOT NULL,
+    -- Extra scoping, e.g. the country we already believed. Part of the identity
+    -- of the question: "Liverpool" in England and in Uruguay are not the same
+    -- lookup.
+    context TEXT NOT NULL DEFAULT '',
+    resolved_value TEXT,
+    confidence REAL,
+    -- Which evidence settled it, so a wrong answer can be traced to its source
+    -- rather than merely deleted.
+    evidence TEXT,
+    source_provider TEXT,
+    resolved_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(kind, query, context)
+);
+
 -- Small key/value scratchpad for resumable ingestion. The history backfill
 -- walks ~345 pages of provider results and must pick up where it stopped
 -- rather than re-fetching from the start on every scheduler cycle.

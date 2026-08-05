@@ -134,6 +134,12 @@ JOBS: tuple[Job, ...] = (
     # runs as its own process, not here.
     Job("refresh_features", jobs.job_refresh_features,
         IntervalTrigger(hours=1), max_runtime=45 * MINUTE, expected_interval=HOUR, lane=BULK_LANE),
+    # Spends idle web_search capacity on identity questions. 6-hourly rather
+    # than hourly: the backlog is finite and shrinking, and the point is to use
+    # spare capacity without ever becoming the reason it runs out.
+    Job("resolve_entities", jobs.job_resolve_entities,
+        IntervalTrigger(hours=6), max_runtime=45 * MINUTE,
+        expected_interval=6 * HOUR, lane=BULK_LANE),
     Job("discover_fixtures", jobs.job_discover_fixtures,
         IntervalTrigger(hours=6), max_runtime=90 * MINUTE, expected_interval=6 * HOUR, lane=BULK_LANE),
     # 22 current-season CSVs, not the 522 the initial backfill walked - finished
