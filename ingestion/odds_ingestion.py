@@ -23,6 +23,23 @@ logger = logging.getLogger(__name__)
 # prediction window, so most fixtures we predict could never be priced.
 ODDS_HORIZON_DAYS = 14
 
+# Odds-API.io rejects a date range wider than roughly ten days - measured, 10
+# days returns 1,825 fixtures and 12 days errors. Requests are split into
+# windows this wide so the full ODDS_HORIZON_DAYS is still covered.
+ODDS_MAX_WINDOW_DAYS = 7
+
+# Odds calls Odds-API.io may make in one run.
+#
+# The budget is 250/month per key across 4 keys - 1,000 - and this job runs
+# once a day, so roughly 33 requests per run are sustainable. Two of those go on
+# the fixture-list chunks, leaving 25 with headroom for a month that has already
+# spent some of its allowance.
+#
+# Without this the run would make 191 calls and exhaust the entire monthly quota
+# in a single day. The cap is what makes fixing the date-range bug safe: the
+# fetch now works, so the spend has to be governed.
+MAX_ODDSAPI_IO_ODDS_CALLS = 25
+
 
 def _find_match(conn, home_name: str, away_name: str, near_date: str | None = None):
     """Our fixture id for a provider's event, or None.
@@ -274,6 +291,43 @@ def _oddsapi_io_market_label(meta: dict) -> str:
     return f"{market_type}_{period}"
 
 
+def _oddsapi_io_fixtures(days_ahead: int) -> list[dict]:
+    """Every fixture Odds-API.io offers in the window, fetched in chunks.
+
+    The provider REJECTS a date range wider than about ten days. Measured
+    against the live API: 10 days returns 1,825 fixtures, 12 days returns an
+    error. This function was asking for the full 14-day prediction window in one
+    call, so every scheduled run errored and ingested nothing - which is why
+    fixtures beyond three days out carried no odds at all. Not a taper, a hard
+    zero, because the request never succeeded.
+
+    The failure was invisible because the caller returned 0 on a failed request
+    exactly as it does on an empty one, and an odds run that finds nothing is
+    not obviously wrong.
+
+    Seven-day chunks: comfortably inside the observed limit, and two requests
+    cover the whole window.
+    """
+    today = date.today()
+    fixtures: list[dict] = []
+    start = 0
+    while start < days_ahead:
+        end = min(start + ODDS_MAX_WINDOW_DAYS, days_ahead)
+        r = call_specific(
+            "oddsapi_io", "fixtures",
+            date_from=(today + timedelta(days=start)).isoformat(),
+            date_to=(today + timedelta(days=end)).isoformat(),
+        )
+        if r.ok and r.data:
+            fixtures.extend(r.data)
+        else:
+            # Named, not swallowed. A chunk that fails is a real gap in the
+            # window and the next run should not look identical to a clean one.
+            logger.warning("oddsapi_io: fixtures +%dd..+%dd failed (%s)", start, end, r.reason)
+        start = end
+    return fixtures
+
+
 def ingest_oddsapi_io_odds(days_ahead: int = ODDS_HORIZON_DAYS) -> int:
     # Fresh fixture list for this run; see _open_fixtures.
     reset_fixture_cache()
@@ -283,20 +337,50 @@ def ingest_oddsapi_io_odds(days_ahead: int = ODDS_HORIZON_DAYS) -> int:
         catalog = _build_oddsapi_io_market_catalog()
         if not catalog:
             return 0
-        today = date.today()
-        r = call_specific(
-            "oddsapi_io", "fixtures",
-            date_from=today.isoformat(), date_to=(today + timedelta(days=days_ahead)).isoformat(),
-        )
-        if not r.ok or not r.data:
+        fixtures = _oddsapi_io_fixtures(days_ahead)
+        if not fixtures:
             return 0
-        for fx in r.data:
+        # Fixtures that ALREADY have a price, from any source. Read once rather
+        # than per fixture.
+        #
+        # This is the whole point of the cap below. 191 of the fixtures offered
+        # match ours, but most of the near-term ones are already priced by
+        # Bzzoiro (unmetered) and odds_api_io (2,000/day, measured at 9% used).
+        # Spending a 250/month/key budget to re-price a fixture that already has
+        # odds buys nothing; spending it on one with none is the only thing that
+        # moves coverage.
+        already_priced = {
+            r["match_id"] for r in conn.execute(
+                "SELECT DISTINCT match_id FROM odds WHERE match_id IN ("
+                "  SELECT id FROM matches WHERE status='SCHEDULED' "
+                "  AND datetime(match_date) >= datetime('now'))")
+        }
+
+        # Soonest first: a fixture kicking off tomorrow is the one someone is
+        # about to bet on, and the one whose price is least likely to move again
+        # before it does.
+        fixtures.sort(key=lambda f: (f.get("startTime") or ""))
+
+        # Chunks are contiguous and non-overlapping, but a fixture sitting on a
+        # boundary date can be returned by both, and paying for its odds twice
+        # is pure waste.
+        seen: set = set()
+        spent = 0
+        for fx in fixtures:
+            if spent >= MAX_ODDSAPI_IO_ODDS_CALLS:
+                logger.info("oddsapi_io: stopping at %d odds calls for this run - monthly budget",
+                            spent)
+                break
+            if fx.get("fixtureId") in seen:
+                continue
+            seen.add(fx.get("fixtureId"))
             home, away = fx.get("participant1Name"), fx.get("participant2Name")
             if not home or not away:
                 continue
             match_id = _find_match(conn, home, away, (fx.get("startTime") or "")[:10] or None)
-            if not match_id:
+            if not match_id or match_id in already_priced:
                 continue
+            spent += 1
             odds_r = call_specific("oddsapi_io", "odds", fixture_id=fx["fixtureId"])
             if not odds_r.ok or not odds_r.data:
                 continue

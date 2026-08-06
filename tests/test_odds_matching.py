@@ -15,7 +15,12 @@ import sqlite3
 
 import pytest
 
-from ingestion.odds_ingestion import ODDS_HORIZON_DAYS, _fuzzy_find_match
+from ingestion.odds_ingestion import (
+    MAX_ODDSAPI_IO_ODDS_CALLS,
+    ODDS_HORIZON_DAYS,
+    ODDS_MAX_WINDOW_DAYS,
+    _fuzzy_find_match,
+)
 
 
 def rows(*fixtures):
@@ -86,3 +91,36 @@ class TestHorizon:
         fixtures unpriced regardless of provider coverage or quota."""
         from scheduler.jobs import PREDICTION_LOOKAHEAD_DAYS
         assert ODDS_HORIZON_DAYS >= PREDICTION_LOOKAHEAD_DAYS
+
+    def test_the_request_window_stays_inside_what_the_provider_accepts(self):
+        """Covering the horizon is not enough if the request is refused.
+
+        Odds-API.io rejects a range wider than about ten days: measured live, 10
+        days returned 1,825 fixtures and 12 days errored. Asking for the full
+        14-day horizon in one call failed on every scheduled run and ingested
+        nothing, which is why fixtures beyond three days out had no odds at all -
+        a hard zero rather than a taper, because the request never succeeded.
+
+        The horizon and the per-request window are therefore separate numbers,
+        and this is the one that must stay small.
+        """
+        assert ODDS_MAX_WINDOW_DAYS <= 10
+        assert ODDS_MAX_WINDOW_DAYS < ODDS_HORIZON_DAYS, (
+            "a single request covering the whole horizon is exactly the bug")
+
+
+class TestMeteredBudget:
+    """Odds-API.io allows 250 requests/month per key - 1,000 across four."""
+
+    def test_one_run_cannot_exhaust_the_month(self):
+        """Fixing the date range made the fetch work, which made the spend real.
+
+        191 of the fixtures offered match ours; calling for all of them once a
+        day would be 5,730 requests a month against a budget of 1,000.
+        """
+        runs_per_month = 30  # ingest_odds_metered is a daily cron
+        monthly_budget = 250 * 4
+        chunk_calls = -(-ODDS_HORIZON_DAYS // ODDS_MAX_WINDOW_DAYS)  # ceil
+        per_run = MAX_ODDSAPI_IO_ODDS_CALLS + chunk_calls
+        assert per_run * runs_per_month <= monthly_budget, (
+            f"{per_run} calls/run x {runs_per_month} runs exceeds {monthly_budget}/month")
