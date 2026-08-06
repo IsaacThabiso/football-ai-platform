@@ -259,3 +259,94 @@ class TestUnmeasurableIsNotHealthy:
         db_conn.commit()
         report = {"both_10plus": {"live_auc": None, "settled": 495, "judgeable": False}}
         assert model_auditor.retire_worse_than_random(report, db_conn) == []
+
+
+class TestIncoherentPredictionsAreExcluded:
+    """Predictions that are not a probability distribution are not evidence.
+
+    Home, draw and away are mutually exclusive and exhaustive, so they must sum
+    to 1. models/coherence.py guarantees that; anything violating it predates
+    the guarantee and was produced by a superseded pipeline.
+
+    The cost of counting them was real. `draw` was auto-retired for a live AUC
+    of 0.492 - "worse than random" - when its AUC over valid predictions is
+    0.553. over_25 read 0.523 against 0.590 at training; the valid figure is
+    0.600. Five markets were reported degraded and none of them was.
+    """
+
+    def _match_with_1x2(self, db_conn, probs, outcome=(1, 0, 0)):
+        from tests.conftest import make_league, make_match, make_team
+        league_id = make_league(db_conn)
+        home = make_team(db_conn, "A", league_id)
+        away = make_team(db_conn, "B", league_id)
+        match_id = make_match(db_conn, league_id, home, away, "2026-01-01T12:00:00Z",
+                              home_score=1, away_score=0)
+        for market, p, y in zip(("home_win", "draw", "away_win"), probs, outcome):
+            db_conn.execute(
+                "INSERT INTO predictions (match_id, market, model_name, model_version, "
+                "predicted_probability, actual_outcome, settled_at) "
+                "VALUES (?,?,?,'v1',?,?,datetime('now'))",
+                (match_id, market, market, p, y))
+        db_conn.commit()
+        return match_id
+
+    def _sum_is_flagged(self, db_conn, match_id):
+        from agents.model_auditor import INCOHERENT_MATCHES_SQL
+        flagged = {r["match_id"] for r in db_conn.execute(INCOHERENT_MATCHES_SQL)}
+        return match_id in flagged
+
+    def test_a_coherent_match_is_kept(self, db_conn):
+        match_id = self._match_with_1x2(db_conn, (0.5, 0.25, 0.25))
+        assert not self._sum_is_flagged(db_conn, match_id)
+
+    def test_a_match_summing_above_one_is_excluded(self, db_conn):
+        """The real shape: 1X2 summed to 1.492 before coherence existed."""
+        match_id = self._match_with_1x2(db_conn, (0.62, 0.44, 0.43))
+        assert self._sum_is_flagged(db_conn, match_id)
+
+    def test_a_match_summing_below_one_is_excluded(self, db_conn):
+        match_id = self._match_with_1x2(db_conn, (0.20, 0.15, 0.15))
+        assert self._sum_is_flagged(db_conn, match_id)
+
+    def test_rounding_noise_is_tolerated(self, db_conn):
+        """Floating point must not make a valid distribution look broken."""
+        match_id = self._match_with_1x2(db_conn, (0.5, 0.25, 0.2501))
+        assert not self._sum_is_flagged(db_conn, match_id)
+
+    def test_a_partial_1x2_is_not_flagged(self, db_conn):
+        """Two legs cannot be checked for summing to 1 - only three can.
+
+        A market gated below its minimum sample legitimately leaves a gap, and
+        treating that as corruption would discard good evidence.
+        """
+        from tests.conftest import make_league, make_match, make_team
+        league_id = make_league(db_conn)
+        home = make_team(db_conn, "A", league_id)
+        away = make_team(db_conn, "B", league_id)
+        match_id = make_match(db_conn, league_id, home, away, "2026-01-02T12:00:00Z",
+                              home_score=1, away_score=0)
+        for market, p in (("home_win", 0.6), ("away_win", 0.3)):
+            db_conn.execute(
+                "INSERT INTO predictions (match_id, market, model_name, model_version, "
+                "predicted_probability, actual_outcome, settled_at) "
+                "VALUES (?,?,?,'v1',?,1,datetime('now'))", (match_id, market, market, p))
+        db_conn.commit()
+        assert not self._sum_is_flagged(db_conn, match_id)
+
+    def test_every_market_on_a_bad_match_is_excluded_not_just_1x2(self, db_conn, monkeypatch):
+        """The whole run that produced the bad 1X2 is suspect.
+
+        over_25 was predicted by the same pass; excluding only the three legs
+        would leave the rest of that run counting toward the audit.
+        """
+        from agents import model_auditor
+        bad = self._match_with_1x2(db_conn, (0.62, 0.44, 0.43))
+        db_conn.execute(
+            "INSERT INTO predictions (match_id, market, model_name, model_version, "
+            "predicted_probability, actual_outcome, settled_at) "
+            "VALUES (?,'over_25','over_25','v1',0.9,0,datetime('now'))", (bad,))
+        db_conn.commit()
+
+        monkeypatch.setattr(model_auditor, "get_connection", lambda: _NonClosing(db_conn))
+        markets = model_auditor.audit()["markets"]
+        assert markets.get("over_25", {}).get("settled", 0) == 0

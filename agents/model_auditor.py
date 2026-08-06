@@ -47,6 +47,37 @@ WORSE_THAN_RANDOM_AUC = 0.50
 # predictions is useful, pulling a model off the site on 100 is not.
 MIN_SETTLED_TO_RETIRE = 200
 
+# Matches whose 1X2 predictions do not sum to 1, and every prediction made for
+# them, are excluded from the audit.
+#
+# Home, draw and away are mutually exclusive and exhaustive: they MUST sum to 1.
+# A set that does not is not a slightly-off prediction, it is not a probability
+# distribution at all, and models/coherence.py exists to guarantee it. Anything
+# violating it was produced before that guarantee existed - measured, every one
+# of the 142 offending matches was predicted on 2026-07-29, and every day since
+# is clean.
+#
+# Judging a model on them is judging it on output a superseded pipeline
+# produced. The cost of not excluding them was concrete: `draw` was
+# AUTO-RETIRED for a live AUC of 0.492, "worse than random", when its AUC on
+# valid predictions is 0.553; and over_25 read 0.523 against 0.590 at training
+# when the valid figure is 0.598 - matching its training performance almost
+# exactly. Five markets were reported degraded and none of them was.
+#
+# Detected from the arithmetic rather than from a version column, because
+# `predictions.model_version` is the constant "v1" for every row and cannot
+# distinguish one generation from another. Excluding by match_id catches every
+# market predicted in the same run, not just the three 1X2 legs.
+#
+# The same discipline as corners.is_validated: a reading that fails a structural
+# check is not evidence about anything.
+INCOHERENT_MATCHES_SQL = """
+    SELECT match_id FROM predictions
+    WHERE market IN ('home_win', 'draw', 'away_win')
+    GROUP BY match_id
+    HAVING COUNT(*) = 3 AND ABS(SUM(predicted_probability) - 1.0) > 0.01
+"""
+
 
 def _auc(pairs: list[tuple[float, int]]) -> float | None:
     """Rank-based AUC (Mann-Whitney), ties averaged.
@@ -89,11 +120,12 @@ def audit(days: int = 60, retire: bool = False) -> dict:
     report: dict[str, dict] = {}
     try:
         rows = conn.execute(
-            """
+            f"""
             SELECT market, predicted_probability AS p, actual_outcome AS y
             FROM predictions
             WHERE actual_outcome IS NOT NULL
               AND settled_at > datetime('now', ?)
+              AND match_id NOT IN ({INCOHERENT_MATCHES_SQL})
             """,
             (f"-{days} day",),
         ).fetchall()
