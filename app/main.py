@@ -45,12 +45,21 @@ def create_app() -> Flask:
     app.register_blueprint(star_predictions_bp)
     app.register_blueprint(api_bp)
 
-    # Kicked off in the background so the first visitor does not wait ~53
-    # seconds on /features, or ~16 on /leagues, for aggregates over every odds
-    # and match row.
+    # Warm the two expensive caches off the request path, and hold READINESS
+    # until they finish - /features costs ~53 seconds cold and /leagues ~16, and
+    # a load balancer that routes to this process before then gets a 70-second
+    # first response.
+    #
+    # Not liveness. /api/v1/health stays true from the moment the process can
+    # reach its database; gating that on a two-minute warm-up would read as two
+    # minutes of failure and an orchestrator would restart the process, which
+    # restarts the warm-up, forever. /api/v1/ready is the one that waits.
+    from app import readiness
     from app.routes.features import warm_cache as warm_features
     from app.routes.leagues import warm_cache as warm_leagues
-    warm_features()
-    warm_leagues()
+
+    readiness.reset()
+    readiness.run_in_background("features_cache", warm_features)
+    readiness.run_in_background("leagues_cache", warm_leagues)
 
     return app

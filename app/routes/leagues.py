@@ -124,24 +124,16 @@ def _recent(last_match: str | None) -> bool:
 
 
 def warm_cache() -> None:
-    """Fill the coverage cache in the background at startup.
+    """Fill the coverage cache. Synchronous - the CALLER decides when.
 
-    The sweep takes ~16 seconds against the live database. Without this the
-    first visitor pays all of it, and on a deploy host that is long enough for a
-    load balancer to give up on the request.
+    The sweep takes ~16 seconds against the live database. Without it the first
+    visitor pays all of it, and on a deploy host that is long enough for a load
+    balancer to give up on the request.
+
+    Threading and failure handling live in app/readiness.py; see the note on
+    the equivalent function in app/routes/features.py.
     """
-    import logging
-    import threading
-
-    def run():
-        try:
-            _coverage_by_league()
-            logging.getLogger(__name__).info("league coverage cache warmed")
-        except Exception:
-            logging.getLogger(__name__).exception(
-                "could not warm the league coverage cache - /leagues will be slow once")
-
-    threading.Thread(target=run, daemon=True, name="leagues-warm").start()
+    _coverage_by_league()
 
 
 def _coverage_by_league() -> dict[int, dict]:

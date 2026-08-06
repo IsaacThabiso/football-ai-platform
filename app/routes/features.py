@@ -20,25 +20,23 @@ bp = Blueprint("features", __name__)
 
 
 def warm_cache() -> None:
-    """Fill the provenance cache in the background at startup.
+    """Fill the provenance cache. Synchronous - the CALLER decides when.
 
-    The sweep takes ~53 seconds against the live database, and without this the
-    first person to open the page pays all of it. Doing it on a daemon thread
-    means the cost lands while Flask is booting and nobody is waiting, and a
-    failure here is logged rather than raised - a cold cache only makes the page
-    slow, so it must never stop the app from starting.
+    The sweep takes ~53 seconds against the live database, and without it the
+    first person to open the page pays all of it.
+
+    Threading and failure handling live in app/readiness.py rather than here,
+    because they are the same for every warm-up and because readiness needs to
+    know whether this has finished. Raising on failure is deliberate: readiness
+    records the error and still marks the task done, so a cold cache makes the
+    page slow without holding traffic off the whole process.
     """
-    def run():
-        conn = get_connection()
-        try:
-            report = build_report(conn, use_cache=True)
-            logger.info("provenance cache warmed in %ss", report["took_seconds"])
-        except Exception:
-            logger.exception("could not warm the provenance cache - /features will be slow once")
-        finally:
-            conn.close()
-
-    threading.Thread(target=run, daemon=True, name="provenance-warm").start()
+    conn = get_connection()
+    try:
+        report = build_report(conn, use_cache=True)
+        logger.info("provenance cache warmed in %ss", report["took_seconds"])
+    finally:
+        conn.close()
 
 
 @bp.route("/features")

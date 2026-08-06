@@ -2,6 +2,7 @@
 
 from flask import Blueprint, jsonify
 
+from app import readiness
 from core.db import get_connection
 
 bp = Blueprint("api", __name__, url_prefix="/api/v1")
@@ -31,6 +32,31 @@ def health():
         # supervisor should act on.
         return jsonify({"status": "unhealthy", "error": f"{type(exc).__name__}: {exc}"}), 503
     return jsonify({"status": "ok"})
+
+
+@bp.route("/ready")
+def ready():
+    """Whether this process is warm enough to be SENT traffic.
+
+    Distinct from /health, and the distinction is load-bearing. /health is
+    liveness: the process is up and its database answers, true from the first
+    moment it accepts connections, and a supervisor restarts it when that fails.
+    This is readiness: the expensive caches behind /features (~53s cold) and
+    /leagues (~16s) have been built, so a request routed here will not sit for
+    over a minute.
+
+    Never use this as a liveness probe. A warm-up that takes two minutes would
+    look like two minutes of failure, and the restart would begin the warm-up
+    again from the top.
+
+    A warm-up that FAILED still counts as ready, reported under `degraded`. The
+    cache is cold and the page is slow, but the process serves - and refusing
+    traffic permanently over a slow page is worse than the slow page.
+    """
+    state = readiness.snapshot()
+    # 503 rather than 200-with-a-flag: a load balancer reads the status code,
+    # not the body.
+    return jsonify(state), (200 if state["ready"] else 503)
 
 
 @bp.route("/status")

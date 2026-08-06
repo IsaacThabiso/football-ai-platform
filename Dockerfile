@@ -33,9 +33,19 @@ ENV PYTHONUNBUFFERED=1 \
 
 EXPOSE 8000
 
-# Hits the endpoint that runs a real query, so "healthy" means the database is
-# reachable too - not merely that something answered the port.
-HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8000/api/v1/health || exit 1
+# /ready, not /health: it runs a real query AND waits for the two expensive
+# caches to be built, so a container only reports healthy once a request to it
+# will return promptly rather than sitting for ~70 seconds on /features.
+#
+# start-period is 240s and generous on purpose. During it a failing check does
+# not count against `retries`, and the cold warm-up is ~70s on a database this
+# size - so a slower disk has room without the container being killed mid-warm.
+#
+# If an orchestrator distinguishes liveness from readiness, point liveness at
+# /api/v1/health and readiness at /api/v1/ready. Pointing LIVENESS at /ready
+# would restart the process for the crime of still warming up, which restarts
+# the warm-up.
+HEALTHCHECK --interval=30s --timeout=10s --start-period=240s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:8000/api/v1/ready || exit 1
 
 CMD ["python", "main.py"]
