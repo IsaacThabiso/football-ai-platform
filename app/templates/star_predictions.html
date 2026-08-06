@@ -123,6 +123,27 @@ search and news APIs. Percentages come from the platform's own calibrated models
     {% endif %}
 
     <div class="card">
+        <h3 style="margin-top:0; color:var(--accent);">
+            Form analysis
+            <span class="badge" style="font-size:0.7rem; letter-spacing:0.03em; text-transform:uppercase;"
+                  title="The agent that produced this analysis">{{ result.analyst_name.replace('_', ' ') }}</span>
+        </h3>
+        {% if result.analysis %}
+        <ul>
+            {% for a in result.analysis %}
+            <li style="margin-bottom:0.5rem;">{{ a.content }}</li>
+            {% endfor %}
+        </ul>
+        <p class="muted" style="font-size:0.8rem;">Computed from this platform's own stored match records
+        &mdash; shots, corners, discipline and expected goals from matches already played, counted only
+        from before this fixture's date. Averages of what happened, never a forecast and never a
+        probability: the percentages above come from the trained models.</p>
+        {% else %}
+        <p class="muted">Neither side has enough finished matches on file yet for a form profile.</p>
+        {% endif %}
+    </div>
+
+    <div class="card">
         <h3 style="margin-top:0; color:var(--accent);">Retrieved team news</h3>
         {% if result.research %}
         <ul>

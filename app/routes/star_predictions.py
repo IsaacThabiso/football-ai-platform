@@ -21,6 +21,7 @@ indistinguishable from the AI never having run at all.
 
 from flask import Blueprint, render_template, request
 
+from agents.match_analyst import agent as match_analyst
 from core.db import get_connection
 from core.orchestrator import call as orchestrator_call
 from features.team_features import build_match_features
@@ -101,6 +102,39 @@ def _research_for(conn, match_id: int) -> list[dict]:
             (match_id, kind, limit),
         )]
     return rows[:RESEARCH_SNIPPETS_IN_PROMPT]
+
+
+def _agent_analysis_for(conn, match) -> list[dict]:
+    """The Match Analyst's read on both sides, computed now.
+
+    Run live rather than read from match_research, because it costs no provider
+    quota - every input is already on disk - and this page is on-demand. Reading
+    stored findings would mean the section is empty for any fixture the agent
+    coordinator has not reached yet, which for a free computation is a worse
+    trade than recomputing.
+
+    Read-only, so it does not violate the rule that Flask routes never write to
+    prediction tables (CLAUDE.md); nothing is stored from here.
+
+    Kept out of `_research_for` deliberately. Those rows are retrieved reporting
+    with a real URL behind them and the template renders each as a link; these
+    are aggregates over our own tables whose `source_url` is an `internal://`
+    marker, which would render as a broken link and read as a citation the
+    agent never had.
+    """
+    result = match_analyst.run({
+        "conn": conn,
+        "match_id": match["id"],
+        "match_date": match["match_date"],
+        "home_team_id": match["home_team_id"],
+        "away_team_id": match["away_team_id"],
+        "home_name": match["home_name"],
+        "away_name": match["away_name"],
+    })
+    if not result.ok:
+        return []
+    return [{"title": f.title, "content": f.content, "confidence": f.confidence}
+            for f in result.findings]
 
 
 def _market_context_for(conn, match_id: int) -> list[dict]:
@@ -223,6 +257,7 @@ def star_predictions():
                 home_tbl = league_table_position(conn, match["home_team_id"], match["league_id"])
                 away_tbl = league_table_position(conn, match["away_team_id"], match["league_id"])
                 research = _research_for(conn, match["id"])
+                analysis = _agent_analysis_for(conn, match)
                 market = _market_context_for(conn, match["id"])
                 scorers = predict_match_goalscorers(conn, match["id"], top_n=3)
 
@@ -240,7 +275,8 @@ def star_predictions():
                     "narrative_provider": llm.provider if llm.ok else None,
                     "home_form": home_form, "away_form": away_form,
                     "home_table": home_tbl, "away_table": away_tbl,
-                    "research": research, "market": market,
+                    "research": research, "market": market, "analysis": analysis,
+                    "analyst_name": match_analyst.name,
                 }
             else:
                 result = {"error": "No upcoming match found matching that query."}

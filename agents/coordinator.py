@@ -15,6 +15,7 @@ import logging
 from agents.base import Agent, AgentResult
 from agents.goalscorer_agent import agent as goalscorer_agent
 from agents.lineup_agent import agent as lineup_agent
+from agents.match_analyst import agent as match_analyst_agent
 from agents.news_agent import agent as news_agent
 from agents.odds_agent import agent as odds_agent
 from agents.market_psychology_agent import agent as market_psychology_agent
@@ -32,9 +33,9 @@ logger = logging.getLogger(__name__)
 # and budget-guards them separately. Cheap/keyless agents are listed first so a
 # reader sees what still works once the metered providers are exhausted.
 AGENTS: tuple[Agent, ...] = (
-    # goalscorer_analyst reads only stored rows, so it costs no quota and runs
-    # first - if the budget guard stops everything else, this still produces.
-    goalscorer_agent,
+    # These two read only stored rows, so they cost no quota and run first - if
+    # the budget guard stops everything else, they still produce.
+    goalscorer_agent, match_analyst_agent,
     rss_agent, market_psychology_agent, travel_agent,
     lineup_agent, news_agent, referee_agent, player_agent, odds_agent,
 )
