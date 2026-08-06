@@ -402,10 +402,17 @@ def find_self_play_matches(conn) -> list[dict]:
 
 # Every table keyed on match_id. Children go first so the parent delete has
 # nothing left to cascade-check.
+#
+# match_features was missing from this list, and the 2026-08-06 run left 8,243
+# orphaned feature rows behind - rows the trainer would read for matches that no
+# longer exist. Nothing else was affected: every other table here was repointed
+# correctly. Any table gaining a match_id column must be added, which is what
+# the completeness test in tests/test_merge_entities.py now enforces rather than
+# leaving to memory.
 _MATCH_REFERENCING_TABLES = (
     "predictions", "odds", "corners", "match_stats", "match_provider_map",
     "match_research", "player_goal_predictions", "standings_mismatches",
-    "live_scores", "player_match_stats",
+    "live_scores", "player_match_stats", "match_features", "agent_runs",
 )
 
 

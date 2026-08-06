@@ -441,6 +441,29 @@ _ODDS_COLUMNS = (
 
 
 def _store_odds(conn, match_id: int, row: dict) -> int:
+    """Replace this provider's closing prices for one match.
+
+    1,812 byte-identical odds rows came from here - the largest single source of
+    duplicate prices in the database. import_season() promises in its own
+    docstring that it is "safe to re-run - every write is an upsert", and every
+    write was, except this one: it was a bare INSERT, so the weekly refresh of
+    the current season appended the same closing prices again on every pass.
+
+    Deleting this provider's rows for the match first makes the promise true.
+    These are CLOSING prices from a season file, so the file is the authority
+    for that match and replacing them is the correct semantics - unlike live
+    odds, where successive rows are a genuine price history worth keeping.
+
+    Scoped by match_id and source_provider so it can never touch a live
+    provider's rows, and cheap: idx_odds_match_market already covers match_id.
+
+    A UNIQUE index would also prevent this, but a six-column index over 1.37M
+    rows costs real disk and slows every insert on the biggest table in the
+    database, to prevent 0.1% of its rows. A scoped delete costs one indexed
+    lookup per match.
+    """
+    conn.execute(
+        "DELETE FROM odds WHERE match_id=? AND source_provider=?", (match_id, PROVIDER))
     written = 0
     for market, selection, columns in _ODDS_COLUMNS:
         price = next((p for p in (_to_float(row.get(c)) for c in columns) if p and p > 1.0), None)

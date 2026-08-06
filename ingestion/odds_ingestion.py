@@ -88,11 +88,34 @@ def _find_match(conn, home_name: str, away_name: str, near_date: str | None = No
 _FIXTURE_CACHE: list | None = None
 
 
+# Odds rows already written in THIS run, as
+# (match_id, bookmaker, market, selection, odds_value).
+#
+# Prevention that costs nothing. 943 byte-identical odds rows had accumulated -
+# 1,812 from the football-data.co.uk import and 74 from odds_api_io - because
+# _store_odds is a plain INSERT and a provider that lists the same price twice
+# in one response gets it stored twice.
+#
+# Deliberately NOT a UNIQUE index. That would enforce it absolutely, but a
+# six-column index over 1.37M rows is a large amount of disk and a slower insert
+# on the biggest table in the database, to prevent 0.07% of its rows. A set held
+# for the length of one run costs no disk, no query and no index maintenance,
+# and catches the case these actually come from: the same price written twice
+# inside a single pass.
+#
+# odds_value is part of the key on purpose. The same selection at a DIFFERENT
+# price in one snapshot is not a duplicate - it is a different handicap line
+# whose line is not stored (see agents/duplicate_guard.py), and dropping those
+# would destroy real prices.
+_WRITTEN_THIS_RUN: set = set()
+
+
 def reset_fixture_cache() -> None:
     """Call at the start of an ingestion run, so a long-lived process does not
     match against a stale fixture list."""
     global _FIXTURE_CACHE
     _FIXTURE_CACHE = None
+    _WRITTEN_THIS_RUN.clear()
 
 
 def _open_fixtures(conn) -> list:
@@ -160,6 +183,16 @@ def _fuzzy_find_match(rows, home_name: str, away_name: str):
 
 
 def _store_odds(conn, match_id: int, bookmaker: str, market: str, selection: str, odds_value: float, provider_name: str):
+    """Write one price, unless this run has already written exactly it.
+
+    See _WRITTEN_THIS_RUN for why the guard is in memory rather than a UNIQUE
+    index. Returns nothing; callers count what they asked to store, and a
+    suppressed duplicate was never new information.
+    """
+    key = (match_id, bookmaker, market, selection, odds_value)
+    if key in _WRITTEN_THIS_RUN:
+        return
+    _WRITTEN_THIS_RUN.add(key)
     conn.execute(
         "INSERT INTO odds (match_id, bookmaker, market, selection, odds_value, source_provider) VALUES (?,?,?,?,?,?)",
         (match_id, bookmaker, market, selection, odds_value, provider_name),
@@ -211,6 +244,11 @@ def _store_outcome_row(conn, match_id: int, bookmaker: str, market_name: str, ou
 
 def ingest_the_odds_api(league_names: list[str] | None = None) -> int:
     league_names = league_names or ["Premier League", "La Liga", "Serie A", "Bundesliga", "Ligue 1", "Champions League"]
+    # Fresh fixture list AND a fresh written-this-run set; see _WRITTEN_THIS_RUN.
+    # This was the one odds entrypoint that did not reset, which would have let
+    # the dedupe set outlive its run in the long-lived scheduler process and
+    # suppress a genuinely new price on a later day.
+    reset_fixture_cache()
     conn = get_connection()
     count = 0
     try:

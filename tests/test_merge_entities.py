@@ -176,3 +176,42 @@ class TestVariantTeams:
         assert merges == []
         assert len(review) == 1
         assert review[0]["drop"] == 2
+
+
+class TestMatchReferencingTablesAreComplete:
+    """The merge must know every table keyed on match_id.
+
+    match_features was missing from the list, and applying the merge left 8,243
+    orphaned feature rows - features the trainer would read for matches that no
+    longer exist. Every other child table was repointed correctly, which is what
+    made the gap hard to see: the failure was one table wide.
+
+    Derived from the schema rather than restated, so a table added later is
+    caught here instead of by the next merge.
+    """
+
+    def test_no_match_id_table_is_missing_from_the_list(self, db_conn):
+        from scripts.merge_duplicate_leagues import _MATCH_REFERENCING_TABLES
+
+        tables = [
+            r["name"] for r in db_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
+        ]
+        with_match_id = {
+            t for t in tables
+            if any(c["name"] == "match_id" for c in db_conn.execute(f"PRAGMA table_info({t})"))
+        }
+        # `matches` itself is the parent, not a child.
+        missing = with_match_id - set(_MATCH_REFERENCING_TABLES) - {"matches"}
+        assert not missing, (
+            f"tables keyed on match_id that the merge would orphan: {sorted(missing)}")
+
+    def test_the_list_names_only_real_tables(self, db_conn):
+        """A typo here would silently skip a table rather than fail."""
+        from scripts.merge_duplicate_leagues import _MATCH_REFERENCING_TABLES
+
+        tables = {
+            r["name"] for r in db_conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'")
+        }
+        assert not set(_MATCH_REFERENCING_TABLES) - tables

@@ -124,3 +124,82 @@ class TestMeteredBudget:
         per_run = MAX_ODDSAPI_IO_ODDS_CALLS + chunk_calls
         assert per_run * runs_per_month <= monthly_budget, (
             f"{per_run} calls/run x {runs_per_month} runs exceeds {monthly_budget}/month")
+
+
+class TestDuplicatePrevention:
+    """Stopping the second copy at the write, not finding it later.
+
+    943 byte-identical odds rows had accumulated. Detection is useful, but the
+    cheap fix is upstream: a price already written in this run is not new
+    information, and a season file re-imported is not a new price history.
+    """
+
+    def test_every_odds_entrypoint_resets_the_run_state(self):
+        """Enforced rather than remembered.
+
+        _WRITTEN_THIS_RUN is keyed WITHOUT a timestamp, so if an entrypoint
+        forgets to reset it in the long-lived scheduler process, the set
+        outlives its run and suppresses a genuinely new price the next day.
+        ingest_the_odds_api was exactly that case.
+        """
+        import inspect
+
+        from ingestion import odds_ingestion
+
+        missing = [
+            name for name in dir(odds_ingestion)
+            if name.startswith("ingest_")
+            and "reset_fixture_cache()" not in inspect.getsource(getattr(odds_ingestion, name))
+        ]
+        assert not missing, f"odds entrypoints that never reset run state: {missing}"
+
+    def test_the_same_price_twice_in_one_run_is_written_once(self, db_conn):
+        from ingestion.odds_ingestion import _store_odds, reset_fixture_cache
+        from tests.conftest import make_league, make_match, make_team
+
+        league = make_league(db_conn)
+        home, away = make_team(db_conn, "A", league), make_team(db_conn, "B", league)
+        match = make_match(db_conn, league, home, away, "2026-01-01T15:00:00")
+        db_conn.commit()
+
+        reset_fixture_cache()
+        for _ in range(3):
+            _store_odds(db_conn, match, "Bet365", "1x2", "1", 2.10, "test")
+        db_conn.commit()
+
+        assert db_conn.execute("SELECT COUNT(*) FROM odds").fetchone()[0] == 1
+
+    def test_a_different_price_in_one_run_is_still_written(self, db_conn):
+        """Same selection, different price, one snapshot = a different handicap
+        line. Dropping those would destroy real prices."""
+        from ingestion.odds_ingestion import _store_odds, reset_fixture_cache
+        from tests.conftest import make_league, make_match, make_team
+
+        league = make_league(db_conn)
+        home, away = make_team(db_conn, "A", league), make_team(db_conn, "B", league)
+        match = make_match(db_conn, league, home, away, "2026-01-01T15:00:00")
+        db_conn.commit()
+
+        reset_fixture_cache()
+        for price in (1.80, 1.90, 2.00):
+            _store_odds(db_conn, match, "Bet365", "Corners Totals", "over", price, "test")
+        db_conn.commit()
+
+        assert db_conn.execute("SELECT COUNT(*) FROM odds").fetchone()[0] == 3
+
+    def test_a_new_run_may_write_the_same_price_again(self, db_conn):
+        """Across runs the identical price is a legitimate new snapshot."""
+        from ingestion.odds_ingestion import _store_odds, reset_fixture_cache
+        from tests.conftest import make_league, make_match, make_team
+
+        league = make_league(db_conn)
+        home, away = make_team(db_conn, "A", league), make_team(db_conn, "B", league)
+        match = make_match(db_conn, league, home, away, "2026-01-01T15:00:00")
+        db_conn.commit()
+
+        for _ in range(2):
+            reset_fixture_cache()
+            _store_odds(db_conn, match, "Bet365", "1x2", "1", 2.10, "test")
+        db_conn.commit()
+
+        assert db_conn.execute("SELECT COUNT(*) FROM odds").fetchone()[0] == 2
