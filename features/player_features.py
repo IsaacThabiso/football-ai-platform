@@ -13,19 +13,26 @@ MIN_MINUTES_FOR_RATE = 90  # below this, goals_per_90 is too noisy to trust
 MIN_APPEARANCES_FOR_SEASON_RATE = 3
 
 
-def _season_aggregate_rate(conn: sqlite3.Connection, player_id: int, appearances: int) -> dict:
+def _season_aggregate_rate(conn: sqlite3.Connection, player_id: int, appearances: int,
+                           observed_recent_minutes: float | None = None) -> dict:
     """Coarser fallback when per-match minutes aren't available.
 
-    player_match_stats only comes from API-Football, which is capped at 100
-    calls/day per key, so most players have no per-match history. Season
-    aggregates (goals + appearances) come from football-data.org with no daily
-    cap, and are enough for a usable rate.
+    Season aggregates (goals + appearances) come from football-data.org and
+    Kaggle with no daily cap, and are enough for a usable RATE.
 
-    Minutes are unknown here, so this assumes a full 90 per appearance. That
-    makes the resulting per-90 rate a LOWER bound - a substitute who scored 3
-    in 10 appearances of 30 minutes really rates far higher - which is the
-    right direction to err for a betting surface. Flagged as its own
-    confidence level so the approximation is never mistaken for measured data.
+    Minutes are unknown here, so the rate assumes a full 90 per appearance. That
+    makes it a LOWER bound - a substitute who scored 3 in 10 appearances of 30
+    minutes really rates far higher - which is the right direction to err for a
+    betting surface. Flagged as its own confidence level so the approximation is
+    never mistaken for measured data.
+
+    `observed_recent_minutes` is separate and is NOT an assumption: it is what
+    the player's recent appearances actually show, passed in from
+    player_scoring_rate when per-match rows exist but fall short of the minutes
+    needed for a reliable rate. A season aggregate says how often he scores WHEN
+    he plays; it says nothing about whether he is playing now. Carrying the
+    measured figure through means expected_minutes() no longer assumes 60
+    minutes for someone who has not left the bench in five matches.
     """
     row = conn.execute(
         "SELECT SUM(goals) AS goals, SUM(played_matches) AS played, "
@@ -35,7 +42,8 @@ def _season_aggregate_rate(conn: sqlite3.Connection, player_id: int, appearances
     ).fetchone()
     if not row or not row["played"] or row["played"] < MIN_APPEARANCES_FOR_SEASON_RATE:
         return {
-            "goals_per_90": None, "avg_minutes_5": None, "appearance_rate": None,
+            "goals_per_90": None, "avg_minutes_5": observed_recent_minutes,
+            "appearance_rate": None,
             "sample_size": appearances, "confidence": "low",
         }
 
@@ -46,7 +54,10 @@ def _season_aggregate_rate(conn: sqlite3.Connection, player_id: int, appearances
         # reports actual minutes per appearance, so this is the preferred path.
         return {
             "goals_per_90": (goals / minutes) * 90,
-            "avg_minutes_5": minutes / played if played else None,
+            # Recent minutes beat the season average when we have them: a
+            # starter dropped from the side still carries a high season figure.
+            "avg_minutes_5": (observed_recent_minutes if observed_recent_minutes is not None
+                              else (minutes / played if played else None)),
             "appearance_rate": None,
             "sample_size": played,
             "confidence": "season_minutes",
@@ -58,7 +69,7 @@ def _season_aggregate_rate(conn: sqlite3.Connection, player_id: int, appearances
     return {
         # goals / (played * 90) * 90 reduces to goals / played.
         "goals_per_90": goals / played,
-        "avg_minutes_5": None,
+        "avg_minutes_5": observed_recent_minutes,
         "appearance_rate": None,
         "sample_size": played,
         "confidence": "season_aggregate",
@@ -78,10 +89,23 @@ def player_scoring_rate(conn: sqlite3.Connection, player_id: int, before_date: s
     total_goals = sum(r["goals"] or 0 for r in rows)
     appearances = len(rows)
 
-    if total_minutes < MIN_MINUTES_FOR_RATE:
-        return _season_aggregate_rate(conn, player_id, appearances)
+    # Recent minutes are computed BEFORE the fallback branch and handed to it.
+    #
+    # They used to be computed only on the path that returns a per-match rate,
+    # so a player whose recent appearances totalled under MIN_MINUTES_FOR_RATE
+    # fell through to the season aggregate with avg_minutes_5 = None - and
+    # expected_minutes() then assumed 60 minutes for him.
+    #
+    # That is the strongest evidence available being discarded. The measured
+    # fact is that he is barely playing; the assumption is that he plays two
+    # thirds of a match. /goalscorers ranked a player averaging 0 minutes over
+    # five appearances at 18% to score, above players who actually start.
+    avg_minutes_5 = (sum(r["minutes_played"] for r in rows[:5]) / min(5, len(rows))
+                     if rows else None)
 
-    avg_minutes_5 = sum(r["minutes_played"] for r in rows[:5]) / min(5, len(rows)) if rows else 0.0
+    if total_minutes < MIN_MINUTES_FOR_RATE:
+        return _season_aggregate_rate(conn, player_id, appearances,
+                                      observed_recent_minutes=avg_minutes_5)
     return {
         "goals_per_90": (total_goals / total_minutes) * 90,
         "avg_minutes_5": avg_minutes_5,
