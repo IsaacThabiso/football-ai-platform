@@ -18,7 +18,8 @@ def goalscorers():
             SELECT m.id AS match_id, m.match_date, ht.name AS home_name, at.name AS away_name,
                    p.name AS player_name, t.name AS player_team_name, pgp.player_id,
                    pgp.probability_score, pgp.lambda_expected_goals, pgp.rank_in_match,
-                   pgp.narrative_explanation, pgp.predicted_by
+                   pgp.narrative_explanation, pgp.predicted_by,
+                   pgp.probability_2plus, pgp.probability_3plus, pgp.probability_4plus
             FROM player_goal_predictions pgp
             JOIN matches m ON m.id = pgp.match_id
             JOIN teams ht ON ht.id = m.home_team_id JOIN teams at ON at.id = m.away_team_id

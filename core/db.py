@@ -302,6 +302,13 @@ CREATE TABLE IF NOT EXISTS player_goal_predictions (
     -- it. Separate from model_version, which identifies the Poisson build that
     -- computed the probability.
     predicted_by TEXT,
+    -- Brace, hat-trick, four. Same Poisson lambda as probability_score, just
+    -- P(X >= n) at a higher n, so they cost no extra modelling. Stored rather
+    -- than recomputed on the page so a settled pick can be graded against the
+    -- number that was actually shown.
+    probability_2plus REAL,
+    probability_3plus REAL,
+    probability_4plus REAL,
     UNIQUE(player_id, match_id, model_version)
 );
 
@@ -709,6 +716,9 @@ def _migrate_additive_columns(conn: sqlite3.Connection) -> None:
     existing = {row["name"] for row in conn.execute("PRAGMA table_info(player_goal_predictions)")}
     if "predicted_by" not in existing:
         conn.execute("ALTER TABLE player_goal_predictions ADD COLUMN predicted_by TEXT")
+    for column in ("probability_2plus", "probability_3plus", "probability_4plus"):
+        if column not in existing:
+            conn.execute(f"ALTER TABLE player_goal_predictions ADD COLUMN {column} REAL")
 
     # Shot detail per player-match. Free in the Bzzoiro payload we already
     # request, and the only per-player xG available - the registry's only `xg`

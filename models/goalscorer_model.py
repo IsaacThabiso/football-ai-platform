@@ -25,7 +25,16 @@ def poisson_prob_at_least_one(lam: float) -> float:
 
 
 def poisson_prob_at_least(lam: float, n: int) -> float:
-    """P(X >= n) for a Poisson(lam) random variable."""
+    """P(X >= n) for a Poisson(lam) random variable.
+
+    Used for braces and hat-tricks as well as the anytime market. A caveat worth
+    stating rather than burying: Poisson assumes a player's goals arrive
+    independently, and real multi-goal games do not - a striker facing a
+    collapsing defence, or on penalties, is likelier to score again having
+    scored once. So these UNDERSTATE the tail, and understate it more the
+    further out it goes. They are a floor, not a point estimate, and the page
+    says so.
+    """
     if n <= 0:
         return 1.0
     return float(1 - poisson.cdf(n - 1, lam))
@@ -89,6 +98,12 @@ def predict_match_goalscorers(conn: sqlite3.Connection, match_id: int, top_n: in
             predictions.append({
                 "player_id": p["id"], "name": p["name"], "team_id": team_id,
                 "lambda_expected_goals": lam, "probability_score": poisson_prob_at_least_one(lam),
+                # Brace, hat-trick, four. The same lambda answers all of them -
+                # P(X >= n) for the Poisson already fitted - so these cost one
+                # cdf call each and no new modelling.
+                "probability_2plus": poisson_prob_at_least(lam, 2),
+                "probability_3plus": poisson_prob_at_least(lam, 3),
+                "probability_4plus": poisson_prob_at_least(lam, 4),
             })
 
     predictions.sort(key=lambda x: x["probability_score"], reverse=True)
@@ -108,11 +123,15 @@ def store_goalscorer_predictions(conn: sqlite3.Connection, match_id: int, predic
     for p in predictions:
         conn.execute(
             "INSERT INTO player_goal_predictions (match_id, player_id, team_id, lambda_expected_goals, "
-            "probability_score, rank_in_match, model_version, predicted_by) VALUES (?,?,?,?,?,?,?,?) "
+            "probability_score, rank_in_match, model_version, predicted_by, "
+            "probability_2plus, probability_3plus, probability_4plus) VALUES (?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(player_id, match_id, model_version) DO UPDATE SET "
             "lambda_expected_goals=excluded.lambda_expected_goals, probability_score=excluded.probability_score, "
-            "rank_in_match=excluded.rank_in_match, predicted_by=excluded.predicted_by",
+            "rank_in_match=excluded.rank_in_match, predicted_by=excluded.predicted_by, "
+            "probability_2plus=excluded.probability_2plus, probability_3plus=excluded.probability_3plus, "
+            "probability_4plus=excluded.probability_4plus",
             (match_id, p["player_id"], p["team_id"], p["lambda_expected_goals"], p["probability_score"],
-             p["rank_in_match"], model_version, predicted_by),
+             p["rank_in_match"], model_version, predicted_by,
+             p.get("probability_2plus"), p.get("probability_3plus"), p.get("probability_4plus")),
         )
     conn.commit()

@@ -35,7 +35,11 @@
     <strong>{{ match.home_name }} vs {{ match.away_name }}</strong>
     <span class="muted">{{ match.match_date[:16] }}</span>
     <table>
-        <thead><tr><th>#</th><th>Player</th><th>Team</th><th>P(scores)</th><th>&lambda; expected goals</th>
+        <thead><tr><th>#</th><th>Player</th><th>Team</th><th>P(scores)</th>
+          <th title="Poisson P(X &ge; 2) off the same rate as the anytime market">2+</th>
+          <th title="Hat-trick. Rare by construction - even a leading striker in a good matchup sits near 5%">3+</th>
+          <th title="Four or more">4+</th>
+          <th>&lambda; expected goals</th>
           <th title="Goals in every appearance we have recorded for this player">Goals recorded</th>
           <th>Predicted by</th></tr></thead>
         <tbody>
@@ -45,6 +49,9 @@
                 <td>{{ p.player_name }}</td>
                 <td class="muted">{{ p.player_team_name }}</td>
                 <td><span class="badge good">{{ '%.0f'|format(p.probability_score * 100) }}%</span></td>
+                <td class="muted">{% if p.probability_2plus is not none %}{{ '%.1f'|format(p.probability_2plus * 100) }}%{% else %}&ndash;{% endif %}</td>
+                <td class="muted">{% if p.probability_3plus is not none %}{{ '%.2f'|format(p.probability_3plus * 100) }}%{% else %}&ndash;{% endif %}</td>
+                <td class="muted">{% if p.probability_4plus is not none %}{{ '%.2f'|format(p.probability_4plus * 100) }}%{% else %}&ndash;{% endif %}</td>
                 <td>{{ '%.2f'|format(p.lambda_expected_goals) }}</td>
                 <td class="muted">
                   {% if p.totals %}
@@ -58,13 +65,13 @@
                 </td>
             </tr>
             {% if p.form %}
-            <tr><td></td><td colspan="5" class="muted form-note">
+            <tr><td></td><td colspan="8" class="muted form-note">
               <span class="form-label">{{ p.form.title.split(':')[-1].strip() }}</span> &mdash;
               {{ p.form.content }}
             </td></tr>
             {% endif %}
             {% if p.narrative_explanation %}
-            <tr><td></td><td colspan="5" class="muted form-note">{{ p.narrative_explanation }}</td></tr>
+            <tr><td></td><td colspan="8" class="muted form-note">{{ p.narrative_explanation }}</td></tr>
             {% endif %}
             {% endfor %}
         </tbody>
