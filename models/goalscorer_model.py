@@ -20,6 +20,23 @@ from features.player_features import expected_minutes, opponent_adjustment_facto
 from features.team_features import _league_environment_rates
 
 
+# Below this expected-goals figure a player is not a candidate at all.
+#
+# A player with no goals in his window, or with no recent minutes, comes out at
+# lambda 0 and therefore P(scores) = 0. Listing him third on the page presented
+# "0%" as a prediction, which is both useless and a claim we cannot support -
+# anyone on the pitch can score, so zero is not a probability we ever mean.
+#
+# Excluding him is also more honest about coverage: a fixture that yields one
+# candidate should show one, not pad the list to three with players the model
+# has nothing to say about.
+#
+# Deliberately just above zero rather than a "meaningful" threshold like 5%. The
+# model's job is to rank, and a genuine 2% striker is a real if unlikely
+# candidate; only the absence of any measured scoring is being filtered here.
+MIN_LAMBDA_TO_LIST = 0.001
+
+
 def poisson_prob_at_least_one(lam: float) -> float:
     return 1 - math.exp(-lam)
 
@@ -93,7 +110,7 @@ def predict_match_goalscorers(conn: sqlite3.Connection, match_id: int, top_n: in
                 # fed into the statistical model, see squads_ingestion.py.
                 continue
             lam = player_expected_goals(conn, p["id"], opponent_id, league_id, p["position"], match_date)
-            if lam is None:
+            if lam is None or lam < MIN_LAMBDA_TO_LIST:
                 continue
             predictions.append({
                 "player_id": p["id"], "name": p["name"], "team_id": team_id,

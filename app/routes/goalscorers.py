@@ -59,13 +59,36 @@ def goalscorers():
         if player_ids:
             marks = ",".join("?" * len(player_ids))
             totals = {
-                t["player_id"]: dict(t) for t in conn.execute(
+                t["player_id"]: dict(t, source="per-match") for t in conn.execute(
                     f"SELECT player_id, COUNT(*) AS apps, SUM(goals) AS goals, "
                     f"       SUM(assists) AS assists, SUM(minutes_played) AS minutes "
                     f"FROM player_match_stats WHERE player_id IN ({marks}) GROUP BY player_id",
                     list(player_ids),
                 )
             }
+
+            # Season totals for anyone with no per-match history. Only 364 of
+            # 7,000 players carry a Bzzoiro id, which is the only source of
+            # per-match appearances, so most of the squads on this page came
+            # from Kaggle or football-data.org and will never have one until
+            # squad ingestion reaches their team.
+            #
+            # A dash implied we knew nothing about them. We know their season
+            # goals - it is what the model's rate is built from - so showing it
+            # is strictly more honest than hiding it, provided the page says
+            # which of the two it is. The counts are not interchangeable:
+            # per-match carries real minutes, season assumes a full 90.
+            missing = [p for p in player_ids if p not in totals]
+            if missing:
+                marks = ",".join("?" * len(missing))
+                for t in conn.execute(
+                    f"SELECT player_id, SUM(played_matches) AS apps, SUM(goals) AS goals, "
+                    f"       SUM(assists) AS assists, SUM(minutes_played) AS minutes "
+                    f"FROM player_season_stats WHERE player_id IN ({marks}) GROUP BY player_id",
+                    missing,
+                ):
+                    if t["apps"]:
+                        totals[t["player_id"]] = dict(t, source="season")
 
         matches: dict[int, dict] = {}
         for r in rows:

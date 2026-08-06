@@ -56,8 +56,12 @@
                 <td class="muted">
                   {% if p.totals %}
                     <strong>{{ p.totals.goals or 0 }}</strong> in {{ p.totals.apps }} apps
-                    <span style="opacity:0.7">({{ '{:,}'.format(p.totals.minutes or 0) }} min)</span>
-                  {% else %}<span title="No appearances recorded for this player yet">&ndash;</span>{% endif %}
+                    {% if p.totals.minutes %}<span style="opacity:0.7">({{ '{:,}'.format(p.totals.minutes) }} min)</span>{% endif %}
+                    {% if p.totals.source == 'season' %}
+                      <span class="badge" style="font-size:0.62rem;"
+                            title="Season totals. Per-match appearances are only available for players with a Bzzoiro id, so minutes are not known and the rate assumes a full 90 each time.">season</span>
+                    {% endif %}
+                  {% else %}<span title="Nothing recorded for this player yet, in either per-match or season form">&ndash;</span>{% endif %}
                 </td>
                 <td class="muted agent-tag">
                   {% if p.predicted_by %}{{ p.predicted_by.replace('_', ' ') }}
