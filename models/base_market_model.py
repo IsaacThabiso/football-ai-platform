@@ -29,11 +29,26 @@ from pathlib import Path
 
 import joblib
 import numpy as np
-from sklearn.calibration import CalibratedClassifierCV
-from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import accuracy_score, brier_score_loss, log_loss, roc_auc_score
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
+
+# scikit-learn is imported INSIDE train() rather than here, and this is the only
+# module in the project that touches it.
+#
+# It is needed to FIT a model. It is not needed to read a stored prediction out
+# of SQLite, which is what 12 of the web tier's 13 routes do - yet a module-level
+# import here put the training library on the import path of the entire
+# application. When it failed, `create_app()` failed, and with it every page,
+# plus the scheduler and all of its ingestion jobs.
+#
+# That is not hypothetical. Windows Smart App Control began enforcing on the
+# development machine and blocked scikit-learn's unsigned native extensions;
+# the whole platform stopped booting over a library that the pages being served
+# never needed. The same shape of failure would follow a corrupt install or a
+# broken wheel on a deploy host.
+#
+# So: fitting requires scikit-learn and fails loudly without it (see train());
+# serving degrades to the market being unavailable (see load_active_model()).
+# numpy and joblib stay here - _vectorize needs numpy at class level, and both
+# are pure enough to be safe dependencies of merely importing this module.
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +91,22 @@ class MarketModel:
         across 223k matches and exhausted a 6GB machine. When X is given,
         features_list is only used for its length.
         """
+        # Imported here, not at module scope - see the note at the top of this
+        # file. Training genuinely needs scikit-learn, so an ImportError here is
+        # correct and must propagate: a retrain that quietly produced nothing
+        # would be far worse than one that stops, and this codebase has already
+        # been bitten by a model that kept serving when it should not have.
+        from sklearn.calibration import CalibratedClassifierCV
+        from sklearn.linear_model import LogisticRegression
+        from sklearn.metrics import (
+            accuracy_score,
+            brier_score_loss,
+            log_loss,
+            roc_auc_score,
+        )
+        from sklearn.pipeline import Pipeline
+        from sklearn.preprocessing import StandardScaler
+
         y = np.array(labels)
         X = self._vectorize(features_list) if X is None else X
         n = len(y)
@@ -202,5 +233,20 @@ def load_active_model(conn, market_name: str) -> MarketModel | None:
                 _active_cache[market_name] = MarketModel.load(market_name)
             except FileNotFoundError:
                 logger.warning("market %s is active in model_registry but its artifact is missing", market_name)
+                _active_cache[market_name] = None
+            except ImportError as e:
+                # Unpickling a fitted Pipeline imports scikit-learn, so this is
+                # the real boundary between "can serve models" and "cannot".
+                # Degrading to None keeps every page that only reads stored
+                # predictions working, instead of taking the site down over a
+                # library those pages never use.
+                #
+                # ImportError ONLY. A corrupt artifact or an unreadable file must
+                # keep failing the way it does now - silently treating a broken
+                # model as an absent one is how a bad model goes unnoticed.
+                logger.warning(
+                    "market %s cannot be loaded - scikit-learn is unavailable (%s). "
+                    "Stored predictions are unaffected; live model probabilities are not "
+                    "available in this process.", market_name, e)
                 _active_cache[market_name] = None
     return _active_cache[market_name]

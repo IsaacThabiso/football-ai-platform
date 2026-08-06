@@ -19,6 +19,13 @@ search and news APIs. Percentages come from the platform's own calibrated models
         <h2 style="margin-top:0;">{{ result.match.home_name }} vs {{ result.match.away_name }}</h2>
         <p class="muted">{{ result.match.match_date[:16] }}{% if result.match.league_name %} &middot; {{ result.match.league_name }}{% endif %}</p>
 
+        {% if result.models_unavailable %}
+        <p><span class="badge bad">Model probabilities unavailable</span></p>
+        <p class="muted" style="font-size:0.88rem;">No trained model could be loaded in this process, so
+        no percentage is shown rather than a row of zeros &mdash; a missing number and a number of zero
+        look identical once rendered. Everything below is unaffected: form, corners, discipline and the
+        bookmaker comparison are read from stored records, not from a model.</p>
+        {% else %}
         <p><strong>Model verdict:</strong> {{ result.winner_label }}
             (H {{ '%.0f'|format((result.probs.home_win or 0) * 100) }}% /
              D {{ '%.0f'|format((result.probs.draw or 0) * 100) }}% /
@@ -26,6 +33,7 @@ search and news APIs. Percentages come from the platform's own calibrated models
         <p><strong>Over 2.5 goals:</strong> {{ '%.0f'|format((result.probs.over_25 or 0) * 100) }}%
            &nbsp;<strong>BTTS:</strong> {{ '%.0f'|format((result.probs.btts or 0) * 100) }}%
            &nbsp;<strong>7+ goals:</strong> {{ '%.0f'|format((result.probs.combined_7plus or 0) * 100) }}%</p>
+        {% endif %}
     </div>
 
     <div class="card">

@@ -241,6 +241,14 @@ def star_predictions():
                     model = load_active_model(conn, market_name)
                     if model:
                         raw[market_name] = model.predict_proba(features)
+                # An empty result here means every market failed to load, which
+                # in practice means the modelling library is unavailable in this
+                # process (load_active_model degrades to None on ImportError
+                # rather than taking the site down). Said out loud rather than
+                # rendered as a page with no percentages on it - a missing
+                # number and a number of zero look identical otherwise, and this
+                # page's own docstring makes the same point about the LLM.
+                models_unavailable = not raw
                 # Same coherence pass the scheduler applies, so this page can
                 # never show a 1X2 that fails to sum to 1.
                 probs = apply_coherence(raw)
@@ -277,6 +285,7 @@ def star_predictions():
                     "home_table": home_tbl, "away_table": away_tbl,
                     "research": research, "market": market, "analysis": analysis,
                     "analyst_name": match_analyst.name,
+                    "models_unavailable": models_unavailable,
                 }
             else:
                 result = {"error": "No upcoming match found matching that query."}

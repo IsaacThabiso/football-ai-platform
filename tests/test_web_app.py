@@ -13,6 +13,8 @@ These tests are deliberately shallow. They assert the things whose absence is
 silent: adapters registered, routes reachable, no 500s.
 """
 
+import sys
+
 import pytest
 
 from app.main import create_app
@@ -86,6 +88,50 @@ def test_every_get_route_responds_without_a_server_error():
             if response.status_code >= 500:
                 failures.append(f"{route} -> {response.status_code}")
     assert not failures, "routes returned a server error: " + ", ".join(failures)
+
+
+def test_the_app_boots_when_scikit_learn_cannot_be_imported():
+    """A training library must not be able to take the whole site down.
+
+    scikit-learn is needed to FIT a model. It is not needed to read a stored
+    prediction out of SQLite, which is what almost every route here does - yet a
+    module-level import in models/base_market_model.py put it on the import path
+    of `create_app()`, so when it failed, every page failed with it, along with
+    the scheduler and all of its ingestion jobs.
+
+    That happened for real: Windows Smart App Control began enforcing and
+    blocked scikit-learn's unsigned native extensions, and the platform stopped
+    booting over a library the pages being served never needed.
+
+    Simulated here by making the import fail, so this keeps holding on Linux
+    where the real import succeeds and the regression would otherwise be
+    invisible.
+    """
+    import builtins
+
+    real_import = builtins.__import__
+
+    def refuse_sklearn(name, *args, **kwargs):
+        if name == "sklearn" or name.startswith("sklearn."):
+            raise ImportError("blocked for this test")
+        return real_import(name, *args, **kwargs)
+
+    # Drop any cached copy, or the patched __import__ is never consulted.
+    cached = {k: v for k, v in sys.modules.items() if k == "sklearn" or k.startswith("sklearn.")}
+    for name in cached:
+        del sys.modules[name]
+
+    builtins.__import__ = refuse_sklearn
+    try:
+        app = create_app()
+        app.config["TESTING"] = True
+        with app.test_client() as c:
+            failures = [f"{r} -> {c.get(r).status_code}"
+                        for r in _get_routes(app) if c.get(r).status_code >= 500]
+        assert not failures, f"routes died without scikit-learn: {failures}"
+    finally:
+        builtins.__import__ = real_import
+        sys.modules.update(cached)
 
 
 def test_pages_do_not_render_a_traceback_into_the_body():

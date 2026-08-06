@@ -1,7 +1,25 @@
+import importlib.util
 import random
+
+import pytest
 
 from models.base_market_model import MarketModel
 from models.market_registry import registry
+
+
+def _sklearn_importable() -> bool:
+    """Present on disk is not the same as loadable.
+
+    find_spec() finds the package, but importing it can still fail if the
+    platform refuses to load its compiled extensions - exactly what Windows
+    Smart App Control does to unsigned .pyd files. Only an actual import
+    settles it.
+    """
+    try:
+        import sklearn  # noqa: F401
+    except Exception:
+        return False
+    return True
 
 
 def test_combined_goal_markets():
@@ -47,7 +65,19 @@ def test_corners_markets_use_corner_fields_not_goals():
     assert c95.outcome(5, 5, home_corners=3, away_corners=3) is False
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("sklearn") is None or not _sklearn_importable(),
+    reason="scikit-learn cannot be imported here - training needs it, everything else does not",
+)
 def test_market_model_train_predict_roundtrip(tmp_path):
+    """The only test in the suite that genuinely requires scikit-learn.
+
+    Skipped rather than failing the run when the library is unavailable - which
+    happens on a machine where Windows Smart App Control blocks its unsigned
+    native extensions. Everything else here exercises pure-Python market
+    definitions and keeps running, which is the point of importing scikit-learn
+    lazily in models/base_market_model.py.
+    """
     random.seed(1)
     columns = ["a", "b"]
     features, labels = [], []
