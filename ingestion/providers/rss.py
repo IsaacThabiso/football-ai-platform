@@ -17,13 +17,31 @@ items unchanged.
 import logging
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from pathlib import Path
 from xml.etree import ElementTree
+
+import yaml
 
 from ingestion.providers.base import BaseProviderAdapter, repair_mojibake
 
 logger = logging.getLogger(__name__)
 
 _ATOM = "{http://www.w3.org/2005/Atom}"
+
+# The feed list lives in config/, not in the agent, so the adapter can read it
+# without importing from agents/ - a provider depending on an agent would invert
+# the layering described in CLAUDE.md.
+_FEEDS_PATH = Path(__file__).resolve().parent.parent.parent / "config" / "rss_feeds.yaml"
+
+
+def _configured_feed_urls() -> list[str]:
+    try:
+        with open(_FEEDS_PATH, encoding="utf-8") as fh:
+            cfg = yaml.safe_load(fh) or {}
+    except (OSError, yaml.YAMLError) as e:
+        logger.warning("rss: could not read %s: %s", _FEEDS_PATH, e)
+        return []
+    return [f["url"] for f in (cfg.get("feeds") or []) if f.get("url")]
 
 
 def _text(element, *names) -> str:
@@ -87,10 +105,44 @@ def parse_feed(xml_text: str, limit: int = 60) -> list[dict]:
 class RssAdapter(BaseProviderAdapter):
     provider_name = "rss"
 
-    def fetch_news(self, feed_url: str, limit: int = 60, **_) -> list[dict]:
-        # base_url is empty for this provider, so the full URL is the path -
-        # each feed lives on a different host and there is no single API root.
-        text = self._request("GET", feed_url, timeout=20)
-        if not isinstance(text, str):
-            return []
-        return parse_feed(text, limit=limit)
+    def fetch_news(self, feed_url: str | None = None, limit: int = 60, **_) -> list[dict]:
+        """One feed when given a url, otherwise every configured feed.
+
+        `feed_url` used to be required, which made this adapter unusable through
+        the generic capability chain: core/orchestrator.py's `call("news")` has
+        no feed to name, so it selected this provider and then failed on the
+        signature. Measured at 80 such selections a day against 25 successful
+        ones - and every one of those failures skipped a keyless, unmetered news
+        source in favour of a metered one, which is precisely backwards for the
+        capability that exhausts quota first.
+
+        No quota is spent on a signature mismatch, so this was not costing
+        money; it was costing news, and making a working provider read as broken
+        on the admin page.
+        """
+        if feed_url:
+            # base_url is empty for this provider, so the full URL is the path -
+            # each feed lives on a different host and there is no single API root.
+            text = self._request("GET", feed_url, timeout=20)
+            if not isinstance(text, str):
+                return []
+            return parse_feed(text, limit=limit)
+
+        items: list[dict] = []
+        seen: set[str] = set()
+        for url in _configured_feed_urls():
+            try:
+                text = self._request("GET", url, timeout=20)
+            except Exception as e:  # noqa: BLE001 - one dead feed must not end the sweep
+                logger.warning("rss: feed %s failed: %s", url, e)
+                continue
+            if not isinstance(text, str):
+                continue
+            for item in parse_feed(text, limit=limit):
+                # Aggregators republish each other, so the same story arrives on
+                # several feeds; the news agent scores by host and would
+                # otherwise count one story repeatedly.
+                if item.get("url") and item["url"] not in seen:
+                    seen.add(item["url"])
+                    items.append(item)
+        return items

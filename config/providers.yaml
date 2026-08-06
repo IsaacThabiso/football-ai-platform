@@ -232,12 +232,22 @@ providers:
     fallback_env_keys: [SPORTSDATAIO_KEY_2, SPORTSDATAIO_KEY_3, SPORTSDATAIO_KEY_4]
     base_url: "https://api.sportsdata.io/v4/soccer"
     auth: {type: header, name: "Ocp-Apim-Subscription-Key", prefix: ""}
-    capabilities: [live_scores, fixtures, standings, player_stats, injuries, odds]
+    # Only what the adapter actually implements. It previously advertised
+    # live_scores, player_stats, injuries and odds as well, none of which has a
+    # fetch_* method - every selection raised "does not implement capability",
+    # 36 a day for injuries alone.
+    capabilities: [fixtures, standings]
     limits: []
     priority: 55
     status: best_effort
     test_endpoint: "/scores/json/Competitions"
-    notes: "Trial/limited free tier, enterprise-focused. Best-effort only."
+    notes: >-
+      Trial/limited free tier, enterprise-focused. Best-effort only.
+      Both remaining capabilities need a competition_id, and there are zero
+      sportsdataio rows in league_provider_map, so nothing can route to it until
+      competitions are mapped - core/orchestrator.py now skips it rather than
+      attempting 256 impossible calls a day. Mapping its /scores/json/Competitions
+      list would make it usable.
 
   sportsapi360:
     display_name: "SportsAPI360"

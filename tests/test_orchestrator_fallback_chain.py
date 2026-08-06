@@ -91,3 +91,73 @@ def test_call_exclude_seed_skips_already_tried_providers(monkeypatch):
     # every eligible candidate was pre-excluded via `exclude` - none were
     # actually attempted (get_provider_for returned None on the first check)
     assert set(result.tried) == set(already_tried)
+
+
+class TestCannotServeIsCheckedBeforeCalling:
+    """A provider that was never a candidate must not be recorded as one.
+
+    Neither failure below ever reached the network, so nothing was costing
+    quota. What it cost was the log meaning something: SportsDataIO produced
+    roughly 256 impossible selections a day and read as a broken provider on the
+    admin page, which is exactly where a real outage would have hidden.
+    """
+
+    def test_a_capability_with_no_method_is_refused(self):
+        from core.orchestrator import _cannot_serve
+
+        class Adapter:
+            def fetch_fixtures(self, date=None, **_):
+                return []
+
+        assert _cannot_serve(Adapter(), "injuries", {}) == "no fetch_injuries method"
+
+    def test_a_missing_required_argument_is_refused(self):
+        """SportsDataIO's real signature: a competition_id a date sweep cannot know."""
+        from core.orchestrator import _cannot_serve
+
+        class Adapter:
+            def fetch_fixtures(self, competition_id, date, **_):
+                return []
+
+        why = _cannot_serve(Adapter(), "fixtures", {"date": "2026-08-06"})
+        assert why is not None and "competition_id" in why
+
+    def test_it_is_allowed_once_the_argument_is_supplied(self):
+        from core.orchestrator import _cannot_serve
+
+        class Adapter:
+            def fetch_fixtures(self, competition_id, date, **_):
+                return []
+
+        assert _cannot_serve(
+            Adapter(), "fixtures", {"competition_id": "EPL", "date": "2026-08-06"}) is None
+
+    def test_defaulted_arguments_are_not_required(self):
+        """Making rss's feed_url optional is what let the generic news chain use
+        a keyless, unmetered provider instead of skipping to a metered one."""
+        from core.orchestrator import _cannot_serve
+
+        class Adapter:
+            def fetch_news(self, feed_url=None, limit=60, **_):
+                return []
+
+        assert _cannot_serve(Adapter(), "news", {}) is None
+
+    def test_kwargs_only_adapters_are_allowed(self):
+        from core.orchestrator import _cannot_serve
+
+        class Adapter:
+            def fetch_odds(self, **kwargs):
+                return []
+
+        assert _cannot_serve(Adapter(), "odds", {}) is None
+
+    def test_an_uninspectable_callable_is_allowed_through(self):
+        """Excluding a provider on a technicality would be worse than letting it
+        fail honestly."""
+        from core.orchestrator import _cannot_serve
+
+        class Adapter:
+            fetch_odds = print  # a builtin; signature may not be introspectable
+
+        assert _cannot_serve(Adapter(), "odds", {}) in (None, "no fetch_odds method")

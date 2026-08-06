@@ -12,6 +12,7 @@ import time via register_client(); this module never imports the ingestion
 package directly, keeping core/ free of a dependency on ingestion/.
 """
 
+import inspect
 import logging
 import time
 from dataclasses import dataclass, field
@@ -55,6 +56,44 @@ def register_client(provider_name: str, client: Any) -> None:
 
 def registered_providers() -> list[str]:
     return list(_clients.keys())
+
+
+def _cannot_serve(client: Any, capability: str, kwargs: dict) -> str | None:
+    """Why this adapter cannot answer this call, or None if it can.
+
+    Two questions, both answerable without touching the network:
+
+    1. Does a `fetch_<capability>` method exist at all? A provider can advertise
+       a capability in providers.yaml that its adapter never implemented.
+    2. Does the caller have the arguments that method requires? Adapters need
+       heterogeneous kwargs - SportsDataIO's fetch_fixtures wants a
+       competition_id that a date-scoped sweep has no way to know - and calling
+       anyway just raises TypeError one frame later.
+
+    Asking first rather than catching afterwards is what stops a provider that
+    was never a candidate from being recorded as one. It is not about saving
+    quota: neither failure ever reached the network. It is about the log meaning
+    something, so that a real outage is visible instead of buried under hundreds
+    of impossible calls a day.
+    """
+    method = getattr(client, f"fetch_{capability}", None)
+    if method is None:
+        return f"no fetch_{capability} method"
+
+    try:
+        parameters = inspect.signature(method).parameters
+    except (TypeError, ValueError):
+        # Un-introspectable callable - let the call proceed and fail honestly
+        # rather than excluding a provider on a technicality.
+        return None
+
+    missing = [
+        name for name, p in parameters.items()
+        if p.default is inspect.Parameter.empty
+        and p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+        and name not in kwargs
+    ]
+    return f"missing required argument(s): {', '.join(missing)}" if missing else None
 
 
 @dataclass
@@ -195,6 +234,22 @@ def call(
         client = _clients.get(provider.name)
         if client is None:
             # Adapter not implemented/registered yet - skip without burning a quota slot.
+            tried.append(provider.name)
+            continue
+
+        if (why := _cannot_serve(client, capability, kwargs)) is not None:
+            # Checked BEFORE the call, so it never reaches the network, never
+            # writes a row to api_usage_log, and never makes a working provider
+            # read as broken on the admin page.
+            #
+            # Both cases were live. SportsDataIO advertises six capabilities and
+            # implements two; the other four raised "does not implement
+            # capability" on every attempt - 36 a day for injuries alone. The
+            # two it does implement require a competition_id that the generic
+            # date-scoped caller has no way to supply, and it holds zero rows in
+            # league_provider_map, so they can never succeed either: 256
+            # selections a day, all of them impossible before they started.
+            logger.debug("%s cannot serve %s: %s", provider.name, capability, why)
             tried.append(provider.name)
             continue
 
