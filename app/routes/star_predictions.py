@@ -21,6 +21,7 @@ indistinguishable from the AI never having run at all.
 
 from flask import Blueprint, render_template, request
 
+from agents.goal_volume_agent import agent as goal_volume
 from agents.match_analyst import agent as match_analyst
 from core.db import get_connection
 from core.orchestrator import call as orchestrator_call
@@ -122,19 +123,29 @@ def _agent_analysis_for(conn, match) -> list[dict]:
     marker, which would render as a broken link and read as a citation the
     agent never had.
     """
-    result = match_analyst.run({
+    context = {
         "conn": conn,
         "match_id": match["id"],
         "match_date": match["match_date"],
+        "league_id": match["league_id"],
         "home_team_id": match["home_team_id"],
         "away_team_id": match["away_team_id"],
         "home_name": match["home_name"],
         "away_name": match["away_name"],
-    })
-    if not result.ok:
-        return []
-    return [{"title": f.title, "content": f.content, "confidence": f.confidence}
-            for f in result.findings]
+    }
+    findings = []
+    # Both agents read only stored rows, so running them here costs nothing and
+    # neither can be blocked by a provider budget. Each result carries the agent
+    # that produced it, so the page attributes rather than presenting one
+    # anonymous blob.
+    for agent in (match_analyst, goal_volume):
+        result = agent.run(context)
+        if not result.ok:
+            continue
+        findings += [{"title": f.title, "content": f.content,
+                      "confidence": f.confidence, "agent": agent.name}
+                     for f in result.findings]
+    return findings
 
 
 def _market_context_for(conn, match_id: int) -> list[dict]:

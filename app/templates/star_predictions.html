@@ -131,15 +131,15 @@ search and news APIs. Percentages come from the platform's own calibrated models
     {% endif %}
 
     <div class="card">
-        <h3 style="margin-top:0; color:var(--accent);">
-            Form analysis
-            <span class="badge" style="font-size:0.7rem; letter-spacing:0.03em; text-transform:uppercase;"
-                  title="The agent that produced this analysis">{{ result.analyst_name.replace('_', ' ') }}</span>
-        </h3>
+        <h3 style="margin-top:0; color:var(--accent);">Agent analysis</h3>
         {% if result.analysis %}
         <ul>
             {% for a in result.analysis %}
-            <li style="margin-bottom:0.5rem;">{{ a.content }}</li>
+            <li style="margin-bottom:0.5rem;">
+              <span class="badge" style="font-size:0.68rem; letter-spacing:0.03em; text-transform:uppercase;"
+                    title="The agent that produced this finding">{{ (a.agent or result.analyst_name).replace('_', ' ') }}</span>
+              {{ a.content }}
+            </li>
             {% endfor %}
         </ul>
         <p class="muted" style="font-size:0.8rem;">Computed from this platform's own stored match records
