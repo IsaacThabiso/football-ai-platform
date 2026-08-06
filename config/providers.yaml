@@ -100,7 +100,7 @@ providers:
     fallback_env_keys: [API_FOOTBALL_KEY_2, API_FOOTBALL_KEY_3]
     base_url: "https://v3.football.api-sports.io"
     auth: {type: header, name: "x-apisports-key", prefix: ""}
-    capabilities: [fixtures, results, standings, lineups, stats_detailed, player_stats, odds, injuries, transfers, h2h, squads, coaches, venues, live_scores, referee]
+    capabilities: [fixtures, results, standings, lineups, stats_detailed, player_stats, odds, injuries, transfers, h2h, squads, coaches, venues, live_scores, referee, leagues]
     limits:
       - {window: day, max_requests: 100}
     priority: 10

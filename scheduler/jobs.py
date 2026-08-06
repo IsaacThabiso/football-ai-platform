@@ -361,6 +361,27 @@ def job_discover_fixtures():
     logger.info(f"fixture_discovery: coverage {result['coverage_before']} -> {result['coverage_after']}")
 
 
+def job_discover_leagues():
+    """Map competitions that no provider is currently attached to.
+
+    Runs BEFORE fixture discovery is any use to them: that agent targets
+    leagues through league_provider_map, so a league missing from that table is
+    invisible to it no matter how active it is. Measured 2026-08-06, 250 of 405
+    active leagues held no matches at all and only 145 had any mapping.
+
+    Writes only unambiguous matches and reports the rest as proposals - see
+    agents/league_discovery_agent.py for the false positives that rule exists
+    to prevent.
+    """
+    from agents.league_discovery_agent import agent as league_agent
+    result = league_agent.run({})
+    logger.info("league_discovery: %s", result.summary)
+    for item in result.data.get("proposed", []):
+        logger.info("  proposed (not written): %s -> %s %s",
+                    item["league"], item["provider"], item["matched"])
+    return result.data
+
+
 def job_audit_models():
     """Whether each LIVE model is still as good as it was when trained.
 

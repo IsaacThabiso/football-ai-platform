@@ -154,6 +154,14 @@ JOBS: tuple[Job, ...] = (
     Job("resolve_entities", jobs.job_resolve_entities,
         IntervalTrigger(hours=6), max_runtime=45 * MINUTE,
         expected_interval=6 * HOUR, lane=BULK_LANE),
+    # Runs at half the frequency of fixture discovery and feeds it: a league
+    # with no row in league_provider_map cannot be targeted by that job at all,
+    # so mapping has to happen first to be worth anything. Daily rather than
+    # 6-hourly because provider catalogues change on the scale of seasons, and
+    # each pass walks a bounded set of countries.
+    Job("discover_leagues", jobs.job_discover_leagues,
+        IntervalTrigger(hours=24), max_runtime=30 * MINUTE,
+        expected_interval=24 * HOUR, lane=BULK_LANE),
     Job("discover_fixtures", jobs.job_discover_fixtures,
         IntervalTrigger(hours=6), max_runtime=90 * MINUTE, expected_interval=6 * HOUR, lane=BULK_LANE),
     # 22 current-season CSVs, not the 522 the initial backfill walked - finished

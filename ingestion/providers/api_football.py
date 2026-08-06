@@ -4,11 +4,39 @@ Fixture discovery uses date-scoped queries (covers every league in one call)
 rather than per-league queries, per the plan's quota arithmetic.
 """
 
-from ingestion.providers.base import BaseProviderAdapter
+from ingestion.providers.base import BaseProviderAdapter, ProviderError
 
 
 class ApiFootballAdapter(BaseProviderAdapter):
     provider_name = "api_football"
+
+    def _request(self, *args, **kwargs):
+        """Raise on errors API-Football reports INSIDE a 200 response.
+
+        This provider does not use HTTP status to signal an account or
+        parameter problem. A suspended account returns 200 with
+        {"errors": {"access": "Your account is suspended..."}, "response": []},
+        which every layer above read as a successful call that happened to
+        return nothing.
+
+        The cost of that was not theoretical: the account WAS suspended, and
+        api_football still showed 97.2% success over 999 calls on the provider
+        health page while delivering nothing at all. A dead provider that
+        reports itself healthy is worse than one that fails loudly, because
+        nothing ever falls back off it.
+
+        Raised as HTTP 403 so core/orchestrator.py treats it as a key-level
+        failure and rotates to the next key - the other keys may be on
+        different accounts and perfectly fine.
+        """
+        data = super()._request(*args, **kwargs)
+        errors = (data or {}).get("errors")
+        # "errors": [] means fine; a non-empty dict (or list) means it is not.
+        if errors:
+            detail = "; ".join(f"{k}: {v}" for k, v in errors.items()) if isinstance(errors, dict) \
+                else str(errors)
+            raise ProviderError(f"api_football reported: {detail}", http_status=403)
+        return data
 
     def fetch_fixtures(self, date: str | None = None, league_id: str | None = None, season: str | None = None, **_):
         params = {}
@@ -96,10 +124,24 @@ class ApiFootballAdapter(BaseProviderAdapter):
         data = self._request("GET", "/fixtures/players", params={"fixture": fixture_id})
         return (data or {}).get("response", [])
 
+    def fetch_leagues(self, search: str | None = None, country: str | None = None, **_):
+        """The `leagues` capability: look up a league by name or country.
+
+        API-Football claims 1,000+ leagues, by far the broadest catalogue
+        configured - Bzzoiro, the only other `leagues` provider, publishes 77 and
+        74 of those are already mapped. That makes this the only route to the 250
+        active leagues holding no matches at all.
+
+        Deliberately search-scoped, never a bulk catalogue pull: the daily cap is
+        100 per key, and one targeted lookup per unmapped league is affordable
+        where paging the whole catalogue is not.
+        """
+        return self.list_leagues(search=search, country=country)
+
     def list_leagues(self, search: str | None = None, country: str | None = None):
-        """Not a declared capability - a diagnostic/one-off lookup (mirrors
+        """Direct lookup, also usable as a diagnostic (mirrors
         football_data_org.py's list_competitions()) for manually resolving a
-        specific league's real id, rather than a blind bulk catalog pull."""
+        specific league's real id."""
         params = {}
         if search:
             params["search"] = search
