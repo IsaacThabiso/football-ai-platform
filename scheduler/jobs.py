@@ -382,6 +382,25 @@ def job_discover_leagues():
     return result.data
 
 
+def job_check_duplicates():
+    """Report the same fact stored twice, before it becomes the norm.
+
+    Reports only. Merging rows is destructive, needs a backup and a human
+    decision, and scripts/merge_duplicate_leagues.py already provides that
+    behind an explicit --apply. The point of running it on a schedule is that
+    1,398 duplicated fixtures accumulated without anyone noticing; a count in
+    the log every six hours makes the next one visible while it is still small.
+    """
+    from agents.duplicate_guard import agent as guard
+    result = guard.run({})
+    logger.info("duplicate_guard: %s", result.summary)
+    for entry in result.data.get("classes", []):
+        if entry["duplicates"]:
+            logger.warning("  %s: %s - %s",
+                           entry["title"], f"{entry['duplicates']:,}", entry["remedy"])
+    return result.data
+
+
 def job_audit_models():
     """Whether each LIVE model is still as good as it was when trained.
 

@@ -159,6 +159,12 @@ JOBS: tuple[Job, ...] = (
     # so mapping has to happen first to be worth anything. Daily rather than
     # 6-hourly because provider catalogues change on the scale of seasons, and
     # each pass walks a bounded set of countries.
+    # Pure SQL over local tables, so it is cheap and needs no provider budget.
+    # Six-hourly rather than daily because the cost of noticing late is that a
+    # duplicate league keeps splitting fixtures the whole time it exists.
+    Job("check_duplicates", jobs.job_check_duplicates,
+        IntervalTrigger(hours=6), max_runtime=15 * MINUTE,
+        expected_interval=6 * HOUR, lane=BULK_LANE),
     Job("discover_leagues", jobs.job_discover_leagues,
         IntervalTrigger(hours=24), max_runtime=30 * MINUTE,
         expected_interval=24 * HOUR, lane=BULK_LANE),
