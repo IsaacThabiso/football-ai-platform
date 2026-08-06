@@ -23,9 +23,34 @@ docker compose up -d
 | 3 | scheduler | 28 jobs, supervised, with catch-up for anything overdue |
 | 4 | features + models | on a background thread, so the site serves immediately with the models it already has and swaps to fresh ones when training finishes |
 
-Training runs automatically **only when the models no longer match the current
+On boot, training runs **only when the models no longer match the current
 feature set** — compared by column count against `FEATURE_COLUMNS`, so a deploy
 that changes features retrains itself and one that does not starts instantly.
+
+## Retraining, and why it is not a 2-day timer
+
+After boot, `retrain_models` is polled **hourly** and retrains whenever the
+newest model in `model_registry` is more than **2 days** old
+(`scheduler.jobs.RETRAIN_INTERVAL_DAYS`). Nearly every poll is a no-op that logs
+how long is left.
+
+It reads the model's *age* rather than counting down from process start on
+purpose. An `IntervalTrigger(days=2)` is measured from when the scheduler
+started, and this scheduler restarts often — six times across two days in the
+supervisor log — so each restart would reset the countdown and training could be
+starved indefinitely. Model age survives restarts, which is what makes this a
+real loop rather than a timer that keeps getting cancelled.
+
+Two guards:
+
+- A `data/training_in_progress` marker stops a second trainer starting beside
+  the first; they would fight over the same model files.
+- That marker is aged out after `TRAINING_STALE_HOURS` (12), so a run killed by
+  a reboot cannot block retraining forever — a failure that would otherwise look
+  exactly like a healthy long run.
+
+An empty registry retrains immediately rather than waiting out the interval, so
+a fresh install does not serve nothing for two days.
 
 ## Self-healing
 

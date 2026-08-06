@@ -1,6 +1,11 @@
-"""One-time bootstrap training run so Phase 1 doesn't end with zero working
-models waiting on the first Sunday retrain cron. Run once after
-backfill_legacy_history.py populates real match history.
+"""One-time bootstrap training run, so a fresh install is not left with zero
+working models. Run once after backfill_legacy_history.py populates real match
+history.
+
+Largely redundant now: scheduler.jobs.job_retrain_models trains immediately when
+model_registry is empty rather than waiting out an interval, and main.py
+bootstraps models on boot. Kept for a manual first run without starting the
+scheduler.
 """
 
 import sys

@@ -108,14 +108,24 @@ JOBS: tuple[Job, ...] = (
     # Spawns a detached process and returns immediately, so its own budget is
     # tiny - the multi-hour training run it starts is nobody's queue problem.
     #
-    # catch_up=False: it is always "overdue" between its weekly slots, so
-    # catching it up would start a fresh multi-hour training run on every
-    # restart, several of which could overlap. Its Sunday 03:00 slot is
-    # deliberate, and a retrain that is a few days late costs nothing - the
-    # active models keep serving.
+    # Polled hourly; the JOB decides whether training is owed, by reading how
+    # old the newest model in model_registry actually is
+    # (jobs.RETRAIN_INTERVAL_DAYS, currently 2). Nearly every run is a cheap
+    # no-op that logs how long is left.
+    #
+    # Deliberately not `IntervalTrigger(days=2)`. An interval is measured from
+    # process start, and this scheduler restarts often - six times across two
+    # days in the supervisor log - so every restart would reset the countdown
+    # and training would be starved indefinitely. Model age cannot be reset by a
+    # restart, which is what makes this an actual loop rather than a timer that
+    # keeps getting cancelled.
+    #
+    # catch_up=False because a missed poll is worthless: the next one is an hour
+    # away and re-asks the same question. The 5-minute budget covers launching a
+    # detached process, not the training itself, which outlives this job.
     Job("retrain_models", jobs.job_retrain_models,
-        CronTrigger(day_of_week="sun", hour=3), max_runtime=5 * MINUTE,
-        expected_interval=7 * DAY, catch_up=False),
+        IntervalTrigger(hours=1), max_runtime=5 * MINUTE,
+        expected_interval=HOUR, catch_up=False),
 
     # ---- bulk lane: long, network-bound, infrequent ----
     Job("ingest_odds", jobs.job_ingest_odds,

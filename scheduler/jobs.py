@@ -3,6 +3,7 @@
 routes are read-only against these tables (see CLAUDE.md)."""
 
 import logging
+import time
 from pathlib import Path
 
 from core.db import get_connection
@@ -216,8 +217,50 @@ def job_ingest_squads_and_player_stats():
     logger.info(f"player_match_backfill: {backfill_match_rows()}")
 
 
+# How stale the newest model may get before it is retrained.
+RETRAIN_INTERVAL_DAYS = 2
+
+# A training run that started this long ago and never registered a model is
+# assumed dead - the machine rebooted, or the supervisor restarted underneath
+# it. Without this, one crashed run would block retraining forever.
+TRAINING_STALE_HOURS = 12
+
+_TRAINING_MARKER = ROOT / "data" / "training_in_progress"
+
+
+def _training_already_running() -> bool:
+    """Is a detached trainer still working?
+
+    Two trainers at once would fight over the same model files and double the
+    machine's load for no benefit. The marker is a file rather than a process
+    lookup because the trainer is deliberately detached and outlives the
+    scheduler that started it.
+    """
+    if not _TRAINING_MARKER.exists():
+        return False
+    age_hours = (time.time() - _TRAINING_MARKER.stat().st_mtime) / 3600
+    if age_hours > TRAINING_STALE_HOURS:
+        logger.warning("training marker is %.1fh old - assuming that run died, retraining", age_hours)
+        _TRAINING_MARKER.unlink(missing_ok=True)
+        return False
+    return True
+
+
+def _hours_since_last_training() -> float | None:
+    """Age of the most recently trained model, or None if nothing is trained."""
+    conn = get_connection()
+    try:
+        row = conn.execute(
+            "SELECT (julianday('now') - julianday(MAX(trained_at))) * 24 AS hours "
+            "FROM model_registry WHERE trained_at IS NOT NULL"
+        ).fetchone()
+    finally:
+        conn.close()
+    return row["hours"] if row and row["hours"] is not None else None
+
+
 def job_retrain_models():
-    """Start training in its own process, and return immediately.
+    """Retrain when the models are older than RETRAIN_INTERVAL_DAYS.
 
     Training cannot run on the job queue. Measured, build_match_features costs
     259ms per match, so building the feature cache over 214,706 finished
@@ -231,12 +274,35 @@ def job_retrain_models():
     The snapshot in models/trainer.py removed the database contention; this
     removes the thread contention, which is the other half. A detached process
     can take as long as it needs.
+
+    DUE-BASED, not calendar-based. This job is polled often and decides for
+    itself whether training is owed, by reading how old the newest model
+    actually is. A plain "every 2 days" trigger would be measured from process
+    start, and this scheduler restarts often - the supervisor log shows six
+    restarts across two days, each of which would have reset the countdown and
+    starved training indefinitely. Asking the model registry how stale it is
+    cannot be reset by a restart, so the loop survives anything short of losing
+    the database.
     """
     import subprocess
     import sys
+
+    if _training_already_running():
+        return {"skipped": "a training run is already in progress"}
+
+    age_hours = _hours_since_last_training()
+    if age_hours is not None and age_hours < RETRAIN_INTERVAL_DAYS * 24:
+        due_in = RETRAIN_INTERVAL_DAYS * 24 - age_hours
+        logger.info("retrain: models are %.1fh old, next run due in %.1fh", age_hours, due_in)
+        return {"skipped": f"models are {age_hours:.1f}h old", "due_in_hours": round(due_in, 1)}
+
+    _TRAINING_MARKER.parent.mkdir(parents=True, exist_ok=True)
+    _TRAINING_MARKER.write_text(str(time.time()), encoding="utf-8")
     child = subprocess.Popen([sys.executable, "-m", "models.trainer"], cwd=str(ROOT))
-    logger.info(f"training started detached as pid {child.pid}")
-    return {"training_pid": child.pid}
+    logger.info("training started detached as pid %s (models were %s old)", child.pid,
+                f"{age_hours:.1f}h" if age_hours is not None else "never trained")
+    return {"training_pid": child.pid,
+            "model_age_hours": round(age_hours, 1) if age_hours is not None else None}
 
 
 def job_test_provider_health():

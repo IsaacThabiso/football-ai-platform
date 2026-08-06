@@ -307,6 +307,18 @@ def train_all_markets(use_snapshot: bool = True) -> list[dict]:
     return results
 
 
+# Written by scheduler.jobs.job_retrain_models before it launches this process,
+# and cleared here. While it exists the scheduler will not start a second
+# trainer - two of them would fight over the same model files. Cleared in a
+# `finally` so a crashed run does not block retraining forever; the scheduler
+# also ages the marker out after TRAINING_STALE_HOURS in case this process is
+# killed outright and never reaches the handler.
+TRAINING_MARKER = Path(__file__).resolve().parent.parent / "data" / "training_in_progress"
+
+
 if __name__ == "__main__":
-    for result in train_all_markets():
-        print(result)
+    try:
+        for result in train_all_markets():
+            print(result)
+    finally:
+        TRAINING_MARKER.unlink(missing_ok=True)
