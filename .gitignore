@@ -19,6 +19,15 @@ __pycache__/
 football.db
 football.db-wal
 football.db-shm
+# The seeding copy handed to a deploy host. ~150MB compressed, and it is the
+# same data as football.db - a second copy of the database is no more
+# committable than the first.
+football.db.gz
+# Consistent snapshots taken with VACUUM INTO for seeding a deploy host. 504MB
+# raw, 54MB compressed - the same data as football.db, and no more committable
+# than the original.
+football.seed.db
+football.seed.db.gz
 # Safety copies written by scripts/merge_duplicate_leagues.py before it writes.
 # Kept on disk deliberately, but they are full ~40MB database snapshots and
 # must never enter version control.

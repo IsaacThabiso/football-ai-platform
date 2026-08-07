@@ -7,6 +7,15 @@ _legacy_backup/
 # football.pre-merge-*.db alone is 1.3GB.
 football.pre-merge-*.db
 football.train-snapshot.db
+# The database itself never goes in the IMAGE - it belongs on the mounted
+# volume. Baking it in would make every deploy ship 626MB and would overwrite
+# the live data with a snapshot on each release.
+football.db
+football.db-wal
+football.db-shm
+football.db.gz
+football.seed.db
+football.seed.db.gz
 *.log
 *.lock
 scheduler.liveness.json

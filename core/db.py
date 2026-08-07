@@ -1,10 +1,25 @@
 """Single canonical schema for football.db. Nothing else creates or alters tables."""
 
+import os
 import sqlite3
 import time
 from pathlib import Path
 
-DB_PATH = Path(__file__).resolve().parent.parent / "football.db"
+# Where the database lives. Overridable because the default is NOT on a
+# persistent disk once this is deployed.
+#
+# The repo root is the right place on a laptop and the wrong place in a
+# container: the Dockerfile persists /app/data, while this resolves to
+# /app/football.db - one directory outside it. Left alone, a redeploy would
+# silently reset the database to whatever was baked into the image, taking
+# 222,357 matches and 1.37M odds rows with it. Models and the
+# football-data.co.uk cache already live under data/ and were never at risk,
+# which is exactly what would have made the loss confusing.
+#
+# Set FOOTBALL_DB_PATH to a path on the mounted volume - e.g.
+# /app/data/football.db on Fly, or /var/data/football.db on Render.
+DB_PATH = Path(os.getenv("FOOTBALL_DB_PATH")
+               or Path(__file__).resolve().parent.parent / "football.db")
 
 SCHEMA = """
 -- ============================================================

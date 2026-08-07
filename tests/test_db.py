@@ -68,3 +68,45 @@ def test_corners_unique_per_match_and_source(db_conn):
             "INSERT INTO corners (match_id, home_corners, away_corners, source_provider, is_validated) VALUES (?,?,?,?,?)",
             (match_id, 0, 0, "provider_a", 0),
         )
+
+
+class TestDatabasePathIsDeployable:
+    """The default DB_PATH is not on a persistent disk once containerised.
+
+    core/db.py resolves to <repo root>/football.db, and the Dockerfile persists
+    /app/data - one directory outside it. Deployed as-is, every release would
+    reset the database to whatever was baked into the image, silently, while
+    models and the football-data.co.uk cache under data/ survived. That
+    asymmetry is what would have made the loss confusing to diagnose.
+    """
+
+    def test_the_path_can_be_pointed_at_a_mounted_volume(self, monkeypatch):
+        import importlib
+
+        import core.db
+
+        monkeypatch.setenv("FOOTBALL_DB_PATH", "/var/data/football.db")
+        reloaded = importlib.reload(core.db)
+        try:
+            assert reloaded.DB_PATH.as_posix().endswith("/var/data/football.db")
+        finally:
+            monkeypatch.delenv("FOOTBALL_DB_PATH")
+            importlib.reload(core.db)
+
+    def test_it_falls_back_to_the_repo_root_when_unset(self, monkeypatch):
+        """A laptop must keep working with no configuration at all."""
+        import importlib
+
+        import core.db
+
+        monkeypatch.delenv("FOOTBALL_DB_PATH", raising=False)
+        reloaded = importlib.reload(core.db)
+        assert reloaded.DB_PATH.name == "football.db"
+        assert reloaded.DB_PATH.parent.name == "football-ai-platform" or \
+            (reloaded.DB_PATH.parent / "core" / "db.py").exists()
+
+    def test_model_artifacts_already_live_under_data(self):
+        """Confirms the asymmetry: only the database needed moving."""
+        from models.base_market_model import MODELS_DIR
+
+        assert "data" in MODELS_DIR.parts
