@@ -33,6 +33,7 @@ the models are known good).
 
 import logging
 import os
+import shutil
 import signal
 import sys
 import threading
@@ -133,6 +134,40 @@ def _handle_stop(signum, _frame) -> None:
     _stopping.set()
 
 
+# A trimmed database committed to the repo: upcoming fixtures, their odds, the
+# settled predictions /accuracy is measured from, and all 30 trained models.
+# 46MB, against 504MB for the full one, which drops the training corpus - the
+# 1.3M historical odds rows and 220k feature rows the site never reads.
+SEED_DB = ROOT / "data" / "seed" / "football-seed.db"
+
+
+def _restore_seed_if_empty() -> None:
+    """Put the seed in place when there is no database yet.
+
+    Exists for hosts with no persistent disk. Render's free tier has none, so
+    every restart begins from a fresh container - without this the platform
+    comes up with an empty schema and serves nothing until hours of ingestion
+    have run, on every single restart.
+
+    Only ever runs when the database is ABSENT. A host with a real disk seeds
+    once on its first boot and is never touched again, so this cannot overwrite
+    accumulated data - which is the one thing it must never do.
+    """
+    from core.db import DB_PATH
+
+    if DB_PATH.exists() or not SEED_DB.exists():
+        return
+    try:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(SEED_DB, DB_PATH)
+        logger.info("seeded %s from %s (%.0f MB)",
+                    DB_PATH.name, SEED_DB.name, SEED_DB.stat().st_size / 1048576)
+    except OSError:
+        # A failure here is survivable: init_db() creates an empty schema and
+        # the scheduler fills it. Slow, not broken.
+        logger.exception("could not restore the seed database - starting empty")
+
+
 def main() -> int:
     for sig in (signal.SIGINT, signal.SIGTERM):
         try:
@@ -141,6 +176,8 @@ def main() -> int:
             pass  # not every platform allows both in every context
 
     logger.info("=== football-ai-platform starting ===")
+
+    _restore_seed_if_empty()
 
     from core.db import init_db
     init_db()
