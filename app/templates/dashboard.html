@@ -1,0 +1,29 @@
+﻿<!DOCTYPE html>
+<html>
+<head><title>Football Predictions</title>
+<style>
+  table { border-collapse: collapse; width: 100%; }
+  th, td { border: 1px solid #ddd; padding: 8px; vertical-align: top; }
+  th { background-color: #f2f2f2; }
+  .explanation { color: #555; font-style: italic; }
+</style>
+</head>
+<body>
+  <h1>Upcoming Match Predictions</h1>
+  <table>
+    <tr><th>Date</th><th>Home</th><th>Away</th><th>Prediction</th><th>Probability</th><th>Confidence</th><th>Explanation</th></tr>
+    {% for p in predictions %}
+    <tr>
+      <td>{{ p.match_date[:10] }}</td>
+      <td>{{ p.home_name }}</td>
+      <td>{{ p.away_name }}</td>
+      <td>{{ p.prediction }}</td>
+      <td>{{ "%.0f"|format(p.probability*100) }}%</td>
+      <td>{{ "%.0f"|format(p.confidence*100) }}%</td>
+      <td class="explanation">{{ p.explanation }}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <p>Total matches: {{ predictions|length }}</p>
+</body>
+</html>
