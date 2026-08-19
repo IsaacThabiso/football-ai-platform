@@ -74,13 +74,78 @@ class TestThresholds:
         assert MAX_AUC_DROP >= 0.03
 
 
+class TestAucStandardError:
+    """An AUC without a standard error is a number pretending to be a
+    measurement, and acting on one is how a working market gets retired."""
+
+    def test_a_bigger_sample_is_more_precise(self):
+        """Judged at a realistic AUC. At exactly 1.0 the estimator returns zero
+        for any sample size - perfect separation has no variance to report - so
+        a perfect model would make this comparison vacuously equal."""
+        from agents.model_auditor import _auc_standard_error
+        small = [(0.6, 1)] * 20 + [(0.4, 0)] * 20
+        large = [(0.6, 1)] * 200 + [(0.4, 0)] * 200
+        assert _auc_standard_error(large, 0.7) < _auc_standard_error(small, 0.7)
+
+    def test_precision_follows_the_rarer_class_not_the_row_count(self):
+        """The whole reason a row count was the wrong gate.
+
+        437 rows carrying 22 positives are less informative about ranking than
+        156 rows carrying 36 negatives, because every ranking comparison needs
+        one of each - so the LARGER sample gets the WIDER interval.
+        """
+        from agents.model_auditor import _auc_standard_error
+        lopsided = [(0.5, 1)] * 22 + [(0.5, 0)] * 415      # 437 rows
+        balanced = [(0.5, 1)] * 120 + [(0.5, 0)] * 36      # 156 rows
+        assert _auc_standard_error(lopsided, 0.528) > _auc_standard_error(balanced, 0.480)
+
+    def test_a_single_class_has_no_standard_error(self):
+        from agents.model_auditor import _auc_standard_error
+        assert _auc_standard_error([(0.6, 1), (0.7, 1)], 0.5) is None
+
+    def test_matches_hanley_mcneil_on_a_hand_computed_case(self):
+        """AUC 0.8 on 50 positives and 50 negatives. Hanley & McNeil give
+        Q1 = A/(2-A) = 0.6667, Q2 = 2A^2/(1+A) = 0.7111, so
+        var = (0.16 + 49*(0.6667-0.64) + 49*(0.7111-0.64)) / 2500."""
+        import math
+
+        from agents.model_auditor import _auc_standard_error
+        pairs = [(0.9, 1)] * 50 + [(0.1, 0)] * 50
+        q1, q2 = 0.8 / 1.2, 2 * 0.64 / 1.8
+        expected = math.sqrt((0.8 * 0.2 + 49 * (q1 - 0.64) + 49 * (q2 - 0.64)) / 2500)
+        assert _auc_standard_error(pairs, 0.8) == pytest.approx(expected)
+
+
+class TestWorseThanRandomIsEstablishedNotObserved:
+    def test_a_point_estimate_below_a_half_is_not_enough(self):
+        from agents.model_auditor import _is_worse_than_random
+        assert _is_worse_than_random({"live_auc": 0.480, "auc_standard_error": 0.055}) is False
+
+    def test_an_interval_entirely_below_a_half_is(self):
+        from agents.model_auditor import _is_worse_than_random
+        assert _is_worse_than_random({"live_auc": 0.480, "auc_standard_error": 0.008}) is True
+
+    def test_a_missing_standard_error_never_establishes_it(self):
+        from agents.model_auditor import _is_worse_than_random
+        assert _is_worse_than_random({"live_auc": 0.10, "auc_standard_error": None}) is False
+
+
 class TestAutoRetire:
     """The auditor acting on what it finds is what makes the platform a loop
     rather than a chain. Before this, a model could rank matches worse than
     random indefinitely and the only consequence was a log line."""
 
-    def _report(self, live_auc, settled):
-        return {"over_25": {"live_auc": live_auc, "settled": settled, "degraded": True}}
+    def _report(self, live_auc, settled, se=0.025, judgeable=True):
+        """A report entry as audit() actually builds one.
+
+        The default standard error is what a balanced market of a few hundred
+        settled predictions really produces, so `_report(0.42, 500)` describes a
+        model whose whole interval sits below 0.5 - which is the case these
+        tests were always about. Pass a larger `se` to describe a sample too
+        imprecise to support the claim.
+        """
+        return {"over_25": {"live_auc": live_auc, "settled": settled, "degraded": True,
+                            "judgeable": judgeable, "auc_standard_error": se}}
 
     def test_retires_a_model_that_is_worse_than_random(self, db_conn):
         from agents import model_auditor
@@ -252,13 +317,54 @@ class TestUnmeasurableIsNotHealthy:
 
     def test_an_unmeasurable_market_is_never_auto_retired(self, db_conn):
         """Retiring on a number that cannot mean anything would take a working
-        market off the site for no reason."""
+        market off the site for no reason.
+
+        The live_auc here is a real sub-0.5 figure, not None. An earlier version
+        of this test passed None, which meant it never reached the judgeable
+        gate at all and would have passed even while that gate was ignored -
+        and it was ignored. combined_10plus carries TWO positives across 290
+        settled predictions, so it clears MIN_SETTLED_TO_RETIRE while its AUC
+        moves on a single result.
+        """
         from agents import model_auditor
         db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) "
                         "VALUES ('both_10plus', 0.61, 1)")
         db_conn.commit()
-        report = {"both_10plus": {"live_auc": None, "settled": 495, "judgeable": False}}
+        report = {"both_10plus": {"live_auc": 0.41, "settled": 495, "judgeable": False,
+                                  "auc_standard_error": 0.02}}
         assert model_auditor.retire_worse_than_random(report, db_conn) == []
+        assert db_conn.execute(
+            "SELECT is_active FROM model_registry WHERE market='both_10plus'").fetchone()[0] == 1
+
+    def test_will_not_retire_on_an_interval_that_contains_a_coin_flip(self, db_conn):
+        """The sh_over_05 case, which is what this gate was rebuilt for.
+
+        AUC 0.480 over 156 settled predictions carrying 36 negatives has a
+        standard error of 0.055, so the 95% interval runs [0.372, 0.589]. The
+        point estimate is below 0.5 and the interval says the sample cannot
+        tell. Acting on the point estimate alone pulls a market off the site on
+        a coin flip about whether it is a coin flip.
+        """
+        from agents import model_auditor
+        db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) "
+                        "VALUES ('sh_over_05', 0.571, 1)")
+        db_conn.commit()
+        report = {"sh_over_05": {"live_auc": 0.480, "settled": 400, "judgeable": True,
+                                 "auc_standard_error": 0.055}}
+        assert model_auditor.retire_worse_than_random(report, db_conn) == []
+        assert db_conn.execute(
+            "SELECT is_active FROM model_registry WHERE market='sh_over_05'").fetchone()[0] == 1
+
+    def test_a_tight_interval_below_a_half_still_retires(self, db_conn):
+        """The guard must not become a way for a genuinely inverted model to
+        survive: same AUC as above, a sample precise enough to mean it."""
+        from agents import model_auditor
+        db_conn.execute("INSERT INTO model_registry (market, roc_auc, is_active) "
+                        "VALUES ('sh_over_05', 0.571, 1)")
+        db_conn.commit()
+        report = {"sh_over_05": {"live_auc": 0.480, "settled": 4000, "judgeable": True,
+                                 "auc_standard_error": 0.008}}
+        assert model_auditor.retire_worse_than_random(report, db_conn) == ["sh_over_05"]
 
 
 class TestIncoherentPredictionsAreExcluded:
