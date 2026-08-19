@@ -19,20 +19,35 @@ services:
     # `uvicorn app:app` would fail - there is no ASGI app and no app.py.
     startCommand: python main.py
 
-    # Free has no persistent disk, and Render's own plan comparison says so.
-    # Without one the 504MB database has nowhere to live and every deploy
-    # restarts from an empty schema. Starter is the cheapest plan that can hold
-    # this application's state at all.
+    # FREE, with both eyes open. Render's free web services cannot attach a
+    # persistent disk - their documentation is explicit - so this trades away
+    # durable storage and nothing else. What that actually costs, measured on
+    # this deployment rather than assumed:
     #
-    # Use `standard` if training should run on the host: the feature matrix is
-    # 220,000 x 96, which is ~170MB before scikit-learn copies it during the
-    # fit, and 512MB is not enough headroom beside the web tier and scheduler.
-    plan: starter
+    #   * The database lives on the container's own filesystem and dies with
+    #     the container. Every deploy, restart and spin-up starts again from
+    #     data/seed/football-seed.db. That is not a hypothetical: the seed
+    #     restore fired on the last deploy and took the match count from 24,970
+    #     straight to the seed's 37,341.
+    #   * A free service spins down after 15 minutes without inbound traffic,
+    #     and the scheduler is inside that process - so ingestion stops with it
+    #     and resumes about a minute after the next visitor arrives.
+    #
+    # It still serves, because everything the site reads is in the seed and
+    # generate_predictions computes from local data alone, needing no provider.
+    # What it cannot do is ACCUMULATE across a restart. The seed is the floor,
+    # and scripts/build_seed_db.py is how you raise it.
+    #
+    # To buy durability back, change this one line to `starter` and restore the
+    # disk block below. That is the only difference between the two.
+    plan: free
 
-    # Exactly one. Four processes share one SQLite file in WAL mode, and WAL
-    # coordinates writers within a host, not across them - a second instance
-    # corrupts the database rather than merely contending for it.
-    numInstances: 1
+    # numInstances is deliberately absent: free services do not scale, and one
+    # instance is the only safe number anyway. Four processes share one SQLite
+    # file in WAL mode, and WAL coordinates writers within a host, not across
+    # them - a second instance corrupts the database rather than merely
+    # contending for it. Restoring `plan: starter` should restore
+    # `numInstances: 1` with it.
 
     # /ready, not /health. It waits for the ~100s cache warm-up, so Render only
     # routes traffic once a request will return promptly instead of sitting for
@@ -40,10 +55,14 @@ services:
     # the same signal would restart the process forever.
     healthCheckPath: /api/v1/ready
 
-    disk:
-      name: footballdata
-      mountPath: /var/data
-      sizeGB: 3
+    # No disk block. A free service cannot have one, and a blueprint that asks
+    # for a disk it may not have fails to apply at all. Restore this alongside
+    # `plan: starter`:
+    #
+    #   disk:
+    #     name: footballdata
+    #     mountPath: /var/data
+    #     sizeGB: 3
 
     envVars:
       # In a container the default 127.0.0.1 means the app only listens to
@@ -52,12 +71,31 @@ services:
       - key: WEB_HOST
         value: 0.0.0.0
 
-      # Not optional. DB_PATH defaults to the repo root, which is NOT on the
-      # disk mounted above - so without this every deploy would reset the
-      # database while data/ survived, and the site would come back up healthy
-      # and empty.
-      - key: FOOTBALL_DB_PATH
-        value: /var/data/football.db
+      # FOOTBALL_DB_PATH is deliberately UNSET on free. It exists to move the
+      # database onto a mounted disk, and there is no disk here - pointing it
+      # at /var/data on a free instance names a directory nothing mounted, so
+      # the database would be created somewhere that is neither durable nor
+      # where anything expects it. Unset, core/db.py puts it in the repo root,
+      # which is writable and is exactly as durable as everything else on a
+      # free instance: not at all, but consistently so.
+      #
+      # Restore this alongside `plan: starter` and the disk block, where it is
+      # NOT optional - without it a deploy resets the database while data/
+      # survives, and the site comes back up healthy and empty.
+      #
+      #   - key: FOOTBALL_DB_PATH
+      #     value: /var/data/football.db
+
+      # Training is refused on this instance rather than attempted and failed.
+      # The feature matrix is 220,000 x 96 - about 170MB before scikit-learn
+      # copies it during the fit - which does not fit beside the web tier and
+      # the scheduler in the memory a free instance has. The 30 committed
+      # artifacts serve instead, and main.py::_models_are_current() already
+      # skips training when they match the current feature set; this makes the
+      # refusal explicit so a feature-set change degrades to "older models"
+      # instead of an out-of-memory kill on every boot.
+      - key: BOOTSTRAP_TRAIN
+        value: "0"
 
       # Fixture times are compared against local dates; a container defaulting
       # to UTC shifts what counts as "today" across a 14-day window.
