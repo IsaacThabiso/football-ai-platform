@@ -44,7 +44,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from scheduler.liveness import LIVENESS_PATH, read_state, verdict
+from scheduler.liveness import (LIVENESS_PATH, SUSPEND_GRACE_SECONDS, measure_sleep_gap,
+                                read_state, verdict)
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCK_PATH = ROOT / "scheduler.supervisor.lock"
@@ -209,6 +210,7 @@ def run() -> int:
     backoff = BACKOFF_START_SECONDS
     child = None
     spawned_at = 0.0
+    resumed_at = 0.0
     try:
         while True:
             if child is None or child.poll() is not None:
@@ -224,7 +226,27 @@ def run() -> int:
                 spawned_at = time.time()
                 logger.info("scheduler started, pid %s", child.pid)
 
+            slept_from = time.time()
             time.sleep(POLL_SECONDS)
+            gap = measure_sleep_gap(slept_from, POLL_SECONDS)
+            if gap:
+                # The child corrects its own report when it wakes, but this
+                # process suspended too and both sleeps expire at the resume.
+                # Which of us gets there first is a coin flip, and if the read
+                # wins, the report still on disk is the one written before the
+                # lid closed - no fresh ping, no suspend record, unshifted job
+                # baselines. Judging a healthy child on that is precisely how a
+                # 100-minute battery suspend killed a working tier1_fixtures run.
+                resumed_at = time.time()
+                # The startup grace was not spent running either.
+                spawned_at += gap
+                logger.warning("the machine was away for %.0f min - not judging the "
+                               "scheduler for the next %ds", gap / 60, SUSPEND_GRACE_SECONDS)
+
+            if resumed_at and time.time() - resumed_at < SUSPEND_GRACE_SECONDS:
+                # Everything readable in this window is stale by construction,
+                # so skip the missing-file branch as well as the verdict.
+                continue
 
             state = read_state()
             if state is None:

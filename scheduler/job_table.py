@@ -43,6 +43,15 @@ DAY = 24 * HOUR
 
 DEFAULT_LANE = "default"
 BULK_LANE = "bulk"
+# A third thread, for cheap infrastructure that must never be QUEUED BEHIND real
+# work. queue_beat exists to prove the executor drains, and it was sharing the
+# one default thread with fifteen jobs - so APScheduler accepted one beat, left
+# it queued behind whatever was running, dropped every later one for
+# "maximum number of running instances reached (1)", and then discarded the
+# queued one as a misfire when the thread finally freed. The signal went silent
+# in exactly the circumstances it was built to report on, and last_completed_at
+# froze with it.
+BEAT_LANE = "beat"
 
 
 @dataclass(frozen=True)
@@ -64,6 +73,12 @@ class Job:
     #: work heavy enough that running it on an unplanned restart is worse than
     #: waiting for its scheduled slot.
     catch_up: bool = True
+    #: Whether a run opens a job_runs row. False only for infrastructure that
+    #: writes no data: the queue beat completes 720 times a day, and every one
+    #: of those rows is noise in the ledger that job_self_check and
+    #: _overdue_job_ids read - as well as a third concurrent SQLite writer, which
+    #: is the exact hazard the lane split exists to avoid (see LANES above).
+    ledger: bool = True
     note: str = ""
 
 
@@ -189,6 +204,22 @@ JOBS: tuple[Job, ...] = (
     Job("openfootball", jobs.job_sync_openfootball,
         CronTrigger(day_of_week="wed", hour=6), max_runtime=3 * HOUR,
         expected_interval=7 * DAY, lane=BULK_LANE),
+
+    # ---- keeping the host awake ----
+    # On the BEAT lane, and that is not incidental. Render spins down on absence
+    # of inbound HTTP, not on absence of CPU - so an instance twenty minutes into
+    # a fixture sweep with no visitors still spins down. Queued behind that sweep
+    # on the default lane, this would be dropped exactly when it was the only
+    # thing keeping the platform up, which is the failure queue_beat already had.
+    #
+    # catch_up=False: a missed ping is worthless, the next one is ten minutes
+    # away and asks the same question. max_runtime is generous against a 10s
+    # timeout - if this ever takes two minutes the pool is wrong, not the ping.
+    Job("keep_awake", jobs.job_keep_awake,
+        IntervalTrigger(minutes=jobs.KEEP_AWAKE_INTERVAL_MINUTES),
+        max_runtime=2 * MINUTE,
+        expected_interval=jobs.KEEP_AWAKE_INTERVAL_MINUTES * MINUTE,
+        lane=BEAT_LANE, catch_up=False),
 )
 
 # Proves the executor is still draining, as distinct from the process being
@@ -198,6 +229,7 @@ QUEUE_BEAT = Job(
     "queue_beat", liveness.queue_beat,
     IntervalTrigger(seconds=liveness.QUEUE_BEAT_INTERVAL_SECONDS),
     max_runtime=5 * MINUTE, expected_interval=liveness.QUEUE_BEAT_INTERVAL_SECONDS,
+    lane=BEAT_LANE, ledger=False,
 )
 
 BY_ID: dict[str, Job] = {j.id: j for j in JOBS}

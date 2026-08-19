@@ -3,6 +3,7 @@
 routes are read-only against these tables (see CLAUDE.md)."""
 
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -308,6 +309,60 @@ def job_retrain_models():
 def job_test_provider_health():
     import scripts.test_api_keys as diag
     diag.main()
+
+
+# --- Render keep-alive -------------------------------------------------------
+#
+# Render's free tier spins an instance down after 15 minutes with no INBOUND
+# request. The scheduler lives inside the web process (main.py), so a spin-down
+# takes ingestion down with it - a quiet night stops the platform, not just the
+# site. Ten minutes leaves a third of the window as margin for one late run.
+KEEP_AWAKE_INTERVAL_MINUTES = 10
+# Bounded hard. This shares the beat lane, and a slow ping must never be the
+# reason the queue heartbeat is late.
+KEEP_AWAKE_TIMEOUT_SECONDS = 10
+# /health rather than /ready: it runs one real query, so a 200 means the web
+# tier can actually serve, and it is the cheapest endpoint that means anything.
+KEEP_AWAKE_PATH = "/api/v1/health"
+
+
+def job_keep_awake():
+    """Make one inbound request to our own public URL, so the host sees traffic.
+
+    MUST use RENDER_EXTERNAL_URL, never 127.0.0.1. A loopback request never
+    traverses Render's router and therefore is not inbound traffic: the job
+    would report 200 every ten minutes and the instance would spin down anyway.
+    (scheduler/watchdog.py uses loopback deliberately, for the opposite purpose -
+    it is checking THIS process, not asking to be routed to. Do not "fix" this
+    one to match it.)
+
+    What this can and cannot do, so nobody expects more of it:
+      CAN     stop a RUNNING instance from being spun down for lack of traffic.
+      CANNOT  wake one that has already spun down - nothing inside the container
+              is executing at that point, including this job.
+      CANNOT  help across a deploy or a container restart.
+    It is the second line, behind an external uptime pinger, not a replacement
+    for one.
+
+    Never raises. A missed ping is not a failed job: the instance either stayed
+    up or it did not, and raising here would put a red row in job_runs and fire
+    _on_job_error, implying a platform fault where there is only a lost packet.
+    """
+    base = os.environ.get("RENDER_EXTERNAL_URL")
+    if not base:
+        # The state on the development laptop and in CI. Completely inert: no
+        # network, nothing to mock, nothing to explain in the ledger.
+        return "not on Render (RENDER_EXTERNAL_URL unset) - nothing to keep awake"
+
+    import requests
+
+    url = base.rstrip("/") + KEEP_AWAKE_PATH
+    try:
+        response = requests.get(url, timeout=KEEP_AWAKE_TIMEOUT_SECONDS)
+        return f"{response.status_code} in {response.elapsed.total_seconds():.1f}s"
+    except requests.RequestException as exc:
+        logger.warning("keep-alive ping to %s failed: %s", url, exc)
+        return f"{type(exc).__name__}: {exc}"[:200]
 
 
 def job_prune_logs():

@@ -24,7 +24,7 @@ from apscheduler.schedulers.background import BackgroundScheduler
 
 import ingestion.providers  # noqa: F401 - registers every provider adapter
 from scheduler import liveness
-from scheduler.job_table import BULK_LANE, DEFAULT_LANE, JOBS, QUEUE_BEAT, Job
+from scheduler.job_table import BEAT_LANE, BULK_LANE, DEFAULT_LANE, JOBS, QUEUE_BEAT, Job
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
@@ -94,7 +94,10 @@ def run_job(job: Job):
     """
     started = time.monotonic()
     liveness.note_job_started(job.id, job.max_runtime)
-    row_id = _record_start(job.id)
+    # The beat writes no data and completes 720 times a day; a row for each
+    # would bury the ledger job_self_check reads and make the beat lane a
+    # third concurrent SQLite writer. _record_finish already no-ops on None.
+    row_id = _record_start(job.id) if job.ledger else None
     try:
         result = job.func()
         _record_finish(row_id, True, (time.monotonic() - started) * 1000,
@@ -169,6 +172,13 @@ def _overdue_job_ids() -> set[str]:
 CATCHUP_STAGGER_SECONDS = 90
 
 
+# Every executor lane, named once. A job whose lane has no executor raises
+# KeyError at add_job time and the scheduler does not start at all, so this and
+# job_table's lane constants must not drift apart - tests assert against this
+# tuple rather than restating the list.
+LANES = (DEFAULT_LANE, BULK_LANE, BEAT_LANE)
+
+
 def build_scheduler() -> BackgroundScheduler:
     # Two lanes, deliberately one thread each. Every job shares one SQLite
     # writer, and running two at the same instant crashed live with "database is
@@ -179,7 +189,7 @@ def build_scheduler() -> BackgroundScheduler:
     # work; see scheduler/job_table.py for which is which.
     scheduler = BackgroundScheduler(
         timezone="UTC",
-        executors={DEFAULT_LANE: ThreadPoolExecutor(1), BULK_LANE: ThreadPoolExecutor(1)},
+        executors={lane: ThreadPoolExecutor(1) for lane in LANES},
     )
     # coalesce collapses a backlog of missed runs into one; misfire_grace_time
     # allows a run five minutes late rather than dropping it.
@@ -221,7 +231,17 @@ def main():
         # different failure from a stuck queue, and the supervisor treats it as
         # one. See scheduler/liveness.py.
         while True:
+            slept_from = time.time()
             time.sleep(liveness.PROCESS_ALIVE_INTERVAL_SECONDS)
+            # Timed around the SLEEP alone, not the whole iteration: the write
+            # below can block for minutes (liveness._flush explains when), and a
+            # blocked write is a partly frozen process rather than a suspend.
+            gap = liveness.measure_sleep_gap(slept_from, liveness.PROCESS_ALIVE_INTERVAL_SECONDS)
+            if gap:
+                liveness.note_suspend(gap)
+            # note_suspend first, so this single atomic write publishes the fresh
+            # ping, the suspend record and the shifted job baselines together and
+            # the supervisor can never read a half-corrected report.
             liveness.write_process_alive()
     except (KeyboardInterrupt, SystemExit):
         logger.info("Shutting down scheduler...")
