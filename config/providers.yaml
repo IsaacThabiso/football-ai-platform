@@ -21,7 +21,7 @@ providers:
   bzzoiro:
     display_name: "Bzzoiro Sports Data"
     env_key: BZZOIRO_API_KEY
-    fallback_env_keys: [BZZOIRO_API_KEY_2, BZZOIRO_API_KEY_3, BZZOIRO_API_KEY_4]
+    fallback_env_keys: [BZZOIRO_API_KEY_2, BZZOIRO_API_KEY_3, BZZOIRO_API_KEY_4, BZZOIRO_API_KEY_5, BZZOIRO_API_KEY_6, BZZOIRO_API_KEY_7, BZZOIRO_API_KEY_8]
     base_url: "https://sports.bzzoiro.com"
     auth: {type: header, name: "Authorization", prefix: "Token "}
     capabilities: [fixtures, results, odds, corners, stats_detailed, predictions_builtin, live_scores, leagues, squads, player_stats]
@@ -83,7 +83,7 @@ providers:
   football_data_org:
     display_name: "Football-Data.org"
     env_key: FOOTBALL_DATA_API_TOKEN
-    fallback_env_keys: [FOOTBALL_DATA_API_TOKEN_2, FOOTBALL_DATA_API_TOKEN_3]
+    fallback_env_keys: [FOOTBALL_DATA_API_TOKEN_2, FOOTBALL_DATA_API_TOKEN_3, FOOTBALL_DATA_API_TOKEN_4]
     base_url: "https://api.football-data.org/v4"
     auth: {type: header, name: "X-Auth-Token", prefix: ""}
     capabilities: [fixtures, results, standings, top_scorers, team_info, h2h]
@@ -97,7 +97,7 @@ providers:
   api_football:
     display_name: "API-Football"
     env_key: API_FOOTBALL_KEY
-    fallback_env_keys: [API_FOOTBALL_KEY_2, API_FOOTBALL_KEY_3]
+    fallback_env_keys: [API_FOOTBALL_KEY_2, API_FOOTBALL_KEY_3, API_FOOTBALL_KEY_4]
     base_url: "https://v3.football.api-sports.io"
     auth: {type: header, name: "x-apisports-key", prefix: ""}
     capabilities: [fixtures, results, standings, lineups, stats_detailed, player_stats, odds, injuries, transfers, h2h, squads, coaches, venues, live_scores, referee, leagues]
@@ -153,7 +153,7 @@ providers:
   oddsapi_io:
     display_name: "OddsPapi"
     env_key: ODDSAPI_IO_KEY
-    fallback_env_keys: [ODDSAPI_IO_KEY_2, ODDSAPI_IO_KEY_3, ODDSAPI_IO_KEY_4]
+    fallback_env_keys: [ODDSAPI_IO_KEY_2, ODDSAPI_IO_KEY_3, ODDSAPI_IO_KEY_4, ODDSAPI_IO_KEY_5, ODDSAPI_IO_KEY_6, ODDSAPI_IO_KEY_7, ODDSAPI_IO_KEY_8]
     base_url: "https://api.oddspapi.io"
     auth: {type: query, name: apiKey}
     capabilities: [odds]
@@ -167,7 +167,7 @@ providers:
   odds_api_io:
     display_name: "Odds-API.io"
     env_key: ODDS_API_IO_KEY
-    fallback_env_keys: [ODDS_API_IO_KEY_2, ODDS_API_IO_KEY_3, ODDS_API_IO_KEY_4]
+    fallback_env_keys: [ODDS_API_IO_KEY_2, ODDS_API_IO_KEY_3, ODDS_API_IO_KEY_4, ODDS_API_IO_KEY_5, ODDS_API_IO_KEY_6, ODDS_API_IO_KEY_7]
     base_url: "https://api.odds-api.io/v3"
     auth: {type: query, name: apiKey}
     capabilities: [odds]
@@ -229,7 +229,7 @@ providers:
   sportsdataio:
     display_name: "SportsDataIO"
     env_key: SPORTSDATAIO_KEY
-    fallback_env_keys: [SPORTSDATAIO_KEY_2, SPORTSDATAIO_KEY_3, SPORTSDATAIO_KEY_4]
+    fallback_env_keys: [SPORTSDATAIO_KEY_2, SPORTSDATAIO_KEY_3, SPORTSDATAIO_KEY_4, SPORTSDATAIO_KEY_5, SPORTSDATAIO_KEY_6, SPORTSDATAIO_KEY_7, SPORTSDATAIO_KEY_8]
     base_url: "https://api.sportsdata.io/v4/soccer"
     auth: {type: header, name: "Ocp-Apim-Subscription-Key", prefix: ""}
     # Only what the adapter actually implements. It previously advertised
