@@ -98,9 +98,18 @@ JOBS: tuple[Job, ...] = (
     # budget is raised because it writes two tables over up to 250 matches.
     Job("ingest_corners", jobs.job_ingest_corners,
         IntervalTrigger(minutes=45), max_runtime=40 * MINUTE, expected_interval=45 * MINUTE),
-    # Measured at 5.5 minutes over 418 fixtures and growing with the match
-    # table, so the budget is deliberately far above the observed time - this is
-    # the specific job whose honest 5-minute run used to read as a hang.
+    # Was measured at 5.5 minutes over 418 fixtures. It grew with the window,
+    # not with the budget: at 799 fixtures and ~4.2s each it needed ~55 minutes,
+    # so it was killed at 45 on three consecutive runs, each time leaving an
+    # arbitrary subset of fixtures with no numbers at all.
+    #
+    # Raising the budget alone would have been the wrong fix. 55 minutes of work
+    # on a 30-MINUTE interval means the job never leaves the default lane, and
+    # fourteen other jobs live there - including tier1_fixtures, which is what
+    # discovers the fixtures this job predicts. The job is bounded per pass
+    # instead (jobs.PREDICTION_MAX_PER_PASS), so a pass is ~21 minutes: inside
+    # the interval, with the budget kept at 45 as headroom for a slow machine
+    # rather than as the thing doing the limiting.
     Job("generate_predictions", jobs.job_generate_predictions,
         IntervalTrigger(minutes=30), max_runtime=45 * MINUTE, expected_interval=30 * MINUTE),
 

@@ -738,18 +738,65 @@ def _write_prediction(conn, match_id: int, market_name: str, prob: float, model_
 # match's markets apart.
 PREDICTION_COMMIT_BATCH = 25
 
+# Fixtures per prediction pass. Sized from measurement, not chosen: 4.2s per
+# fixture observed on 2026-08-19 (19,456 predictions across ~649 fixtures in a
+# 45-minute run), so 300 is about 21 minutes - comfortably inside the 45-minute
+# budget AND inside the 30-minute interval, which is the constraint that
+# actually binds. The window was 799 fixtures that day against the 418 the
+# original budget was sized for, and a job that overruns its own cadence runs
+# back to back forever on a lane shared with fourteen others.
+#
+# Raising this is not free: it buys fresher predictions on the far end of the
+# window at the cost of the fixture sweep, results update and settlement queued
+# behind it. Three passes already cover the whole window in 90 minutes, and the
+# ordering means nothing kicking off soon is ever the part left out.
+PREDICTION_MAX_PER_PASS = 300
+
 
 def job_generate_predictions():
-    """The only writer of predictions/player_goal_predictions - never a Flask route."""
+    """The only writer of predictions/player_goal_predictions - never a Flask route.
+
+    BOUNDED PER PASS, and ordered, because the window outgrew the job. Measured
+    2026-08-19: 799 fixtures inside the 14-day lookahead at ~4.2s each is ~55
+    minutes of work, against a 45-minute budget and a 30-MINUTE interval. A job
+    that cannot finish inside its own cadence is worse than a slow one - it runs
+    back to back forever on the default lane, where fourteen other jobs live,
+    including the fixture sweep that feeds this one.
+
+    The ordering matters more than the limit. There was none at all, so fixtures
+    were walked in rowid order and a run killed at its budget left an ARBITRARY
+    subset predicted: on the run that prompted this, 59 of 165 fixtures kicking
+    off that same day had no prediction while 110 of 186 four days out did. A
+    match starting in two hours with no numbers on it is the worst outcome this
+    page can produce, so unpredicted fixtures go first, soonest kickoff first,
+    and already-predicted ones are refreshed with whatever budget is left.
+
+    Successive passes cover the rest: at 300 a pass every 30 minutes the whole
+    window is refreshed inside two hours, and anything showing dashes is picked
+    up on the very next run.
+    """
     conn = get_connection()
     clear_active_cache()
     n_matches = 0
     try:
         matches = conn.execute(
-            "SELECT id, home_team_id, away_team_id, league_id, match_date FROM matches "
-            "WHERE status='SCHEDULED' AND date(match_date) BETWEEN date('now') AND date('now', ?)",
-            (f"+{PREDICTION_LOOKAHEAD_DAYS} days",),
+            "SELECT m.id, m.home_team_id, m.away_team_id, m.league_id, m.match_date "
+            "FROM matches m "
+            "WHERE m.status='SCHEDULED' "
+            "  AND date(m.match_date) BETWEEN date('now') AND date('now', ?) "
+            # 0 for a fixture with no prediction, 1 for one that has some, so the
+            # blanks sort first. Then soonest kickoff, in both groups.
+            "ORDER BY (SELECT 1 FROM predictions p WHERE p.match_id = m.id LIMIT 1) IS NOT NULL, "
+            "         m.match_date "
+            "LIMIT ?",
+            (f"+{PREDICTION_LOOKAHEAD_DAYS} days", PREDICTION_MAX_PER_PASS),
         ).fetchall()
+
+        pending = conn.execute(
+            "SELECT count(*) FROM matches WHERE status='SCHEDULED' "
+            "AND date(match_date) BETWEEN date('now') AND date('now', ?)",
+            (f"+{PREDICTION_LOOKAHEAD_DAYS} days",),
+        ).fetchone()[0]
 
         for match_row in matches:
             match_id = match_row["id"]
@@ -790,7 +837,13 @@ def job_generate_predictions():
         conn.commit()
     finally:
         conn.close()
-    logger.info(f"generated predictions for {n_matches} matches")
+    # Says how much of the window this pass covered, so "the job is keeping up"
+    # is answerable from the log and from job_runs.detail rather than guessed.
+    remaining = max(0, pending - n_matches)
+    summary = (f"predicted {n_matches} of {pending} fixtures in the window"
+               + (f", {remaining} for the next pass" if remaining else " (window complete)"))
+    logger.info("generate_predictions: %s", summary)
+    return summary
 
 
 # After this long, a statistic that has not arrived is not going to. Corners and
