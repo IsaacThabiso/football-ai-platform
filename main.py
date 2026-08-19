@@ -106,23 +106,35 @@ def _models_are_current() -> bool:
     model is reading a different vector than the one being computed - which is
     exactly the state a deploy should not ship, and is why this runs
     automatically rather than waiting to be remembered.
+
+    Resolves each artifact by market name, the same way MarketModel.load does,
+    and NOT by model_registry.model_path. That column holds whatever absolute
+    path the training machine happened to use - the seed database ships rows
+    reading C:\\Users\\...\\data\\models\\over_25.joblib - so on any Linux host
+    every load raised, this returned False, and a deploy that had perfectly
+    good models sitting on disk concluded they were stale and retrained the lot
+    on every single boot. Nothing may serve without an is_active=1 row, so the
+    registry is still the authority on WHICH markets to check; it is simply not
+    the authority on where a file lives on this host.
     """
     import joblib
 
     from core.db import get_connection
     from features.team_features import FEATURE_COLUMNS
+    from models.base_market_model import MODELS_DIR
 
     conn = get_connection()
     try:
         rows = conn.execute(
-            "SELECT market, model_path FROM model_registry WHERE is_active=1").fetchall()
+            "SELECT market FROM model_registry WHERE is_active=1").fetchall()
     finally:
         conn.close()
     if not rows:
         return False
     for row in rows:
         try:
-            if len(joblib.load(row["model_path"])["feature_columns"]) != len(FEATURE_COLUMNS):
+            artifact = joblib.load(MODELS_DIR / f"{row['market']}.joblib")
+            if len(artifact["feature_columns"]) != len(FEATURE_COLUMNS):
                 return False
         except Exception:
             return False
