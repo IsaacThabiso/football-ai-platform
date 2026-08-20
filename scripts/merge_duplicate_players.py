@@ -43,7 +43,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from core.db import get_connection  # noqa: E402
+from core.db import get_connection, write_with_retry  # noqa: E402
+from ingestion.common import normalize  # noqa: E402
 from ingestion.player_identity import HISTORICAL_SOURCES, trust_for  # noqa: E402
 
 # Tables carrying a player_id that must follow the survivor.
@@ -304,6 +305,28 @@ def main() -> int:
                 print("\nreport only - re-run with --fuzzy --apply to queue these for review.")
             return 0
 
+        # Recompute stored keys first, so this pass groups on what normalize()
+        # says TODAY. ingestion/common.py gained a fold for the Latin letters
+        # NFKD cannot decompose (ł, ø, æ, ß and friends), and until the stored
+        # keys catch up "Bartłomiej Wdowik" still carries 'bart omiej wdowik'
+        # and cannot collide with the plain-ASCII spelling of the same man.
+        renamed = 0
+        if a.apply:
+            stale = [(normalize(r["name"]), r["id"])
+                     for r in conn.execute(
+                         "SELECT id, name, normalized_name FROM players").fetchall()
+                     if normalize(r["name"]) != r["normalized_name"]]
+            if stale:
+                # Through write_with_retry: the scheduler shares this file and a
+                # prediction pass holds the writer in bursts, so a bare execute
+                # loses a race it only has to WAIT to win. One executemany
+                # rather than 98 statements keeps the lock held for milliseconds.
+                write_with_retry(
+                    conn,
+                    lambda c: c.executemany(
+                        "UPDATE players SET normalized_name=? WHERE id=?", stale))
+                renamed = len(stale)
+
         groups = defaultdict(list)
         for r in conn.execute(
                 "SELECT id, name, normalized_name, team_id, date_of_birth, external_ids, "
@@ -385,6 +408,8 @@ def main() -> int:
                 spells += 1
             conn.commit()
 
+        if renamed:
+            print(f"\nkeys renormalized         : {renamed}")
         print(f"\nduplicate name groups     : {len(dupes)}")
         print(f"  safe to merge           : {merged}  ({rows_removed} rows would be removed)")
         print(f"  sent for review         : {reviewed}")

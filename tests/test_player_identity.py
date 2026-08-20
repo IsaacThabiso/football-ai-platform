@@ -179,3 +179,45 @@ class TestResolution:
     def test_an_unknown_player_is_new(self, db_conn):
         assert resolve_player(db_conn, "Nobody At All",
                               source_provider="bzzoiro") == (None, "new")
+
+
+class TestUndecomposedLettersFold:
+    """NFKD cannot take apart a letter whose stroke is part of the glyph.
+
+    Before ingestion/common.py gained an explicit map, the regex saw a non-ASCII
+    character and replaced it with a SPACE - so "Bodø" became "bod " and
+    "Zagłębie" became "zag ebie", splitting a word in half and matching nothing.
+    Six pairs that are plainly one entity could never collide: four clubs, whose
+    history was therefore computed from a fraction of their matches, and two
+    players.
+    """
+
+    @pytest.mark.parametrize("written,plain", [
+        ("Bodø/Glimt", "Bodo/Glimt"),
+        ("FC Nordsjælland", "FC Nordsjaelland"),
+        ("Zagłębie Sosnowiec", "Zaglebie Sosnowiec"),
+        ("Þróttur Vogar", "Throttur Vogar"),
+        ("Bartłomiej Wdowik", "Bartlomiej Wdowik"),
+        ("Filip Jørgensen", "Filip Jorgensen"),
+        ("SG Sonnenhof Großaspach", "SG Sonnenhof Grossaspach"),
+    ])
+    def test_both_spellings_reach_the_same_key(self, written, plain):
+        from ingestion.common import normalize
+        assert normalize(written) == normalize(plain)
+
+    def test_no_hole_is_left_where_the_letter_was(self):
+        # The specific damage: a dropped letter became a word boundary, so one
+        # token silently became two.
+        from ingestion.common import normalize
+        assert normalize("Zagłębie") == "zaglebie"
+        assert normalize("Bodø") == "bodo"
+
+    def test_accents_still_fold_as_before(self):
+        # The NFKD path this sits in front of must keep working - it is what
+        # stopped "Série A" and "Serie A" being two leagues.
+        from ingestion.common import normalize
+        assert normalize("Série A") == normalize("Serie A") == "serie a"
+
+    def test_genuinely_different_names_stay_different(self):
+        from ingestion.common import normalize
+        assert normalize("Bodø/Glimt") != normalize("Bodo Glimt FK")

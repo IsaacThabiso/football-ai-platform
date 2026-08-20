@@ -13,6 +13,37 @@ import unicodedata
 from core.db import get_connection
 
 
+# Latin letters NFKD does NOT decompose, because the stroke or the ligature is
+# part of the glyph rather than a combining mark sitting on top of one. NFKD
+# leaves them intact, the regex below then sees a non-ASCII character and
+# replaces it with a SPACE - so "Bodø" became "bod " and "Zagłębie" became
+# "zag ebie", which match nothing and split a word in half besides.
+#
+# Measured on the live database before this map existed: 97 club names and 98
+# player names normalized to something containing a hole, and six pairs that
+# are plainly the same entity could never collide -
+#
+#     Bodø/Glimt / Bodo/Glimt          two club rows, one club
+#     FC Nordsjælland / FC Nordsjaelland
+#     Þróttur Vogar / Thróttur Vogar
+#     Zagłębie Sosnowiec / Zaglebie Sosnowiec
+#     Bartłomiej Wdowik / Bartlomiej Wdowik      two player rows, one player
+#     Filip Jørgensen / Filip Jörgensen
+#
+# A duplicate club splits its own match history, so its form is computed from
+# half its results (CLAUDE.md). This is that failure, reached through the
+# alphabet.
+#
+# ß -> ss and æ -> ae rather than dropping a letter, because that is how the
+# languages themselves transliterate: providers spell Großaspach either way.
+_UNDECOMPOSED = {
+    "ł": "l", "ø": "o", "đ": "d", "ħ": "h", "ð": "d", "þ": "th",
+    "æ": "ae", "œ": "oe", "ß": "ss", "ı": "i", "ŋ": "n", "ŧ": "t",
+    "Ł": "l", "Ø": "o", "Đ": "d", "Ħ": "h", "Ð": "d", "Þ": "th",
+    "Æ": "ae", "Œ": "oe", "İ": "i", "Ŋ": "n", "Ŧ": "t",
+}
+
+
 def normalize(text: str) -> str:
     """Lowercase, transliterate accents, collapse everything else to spaces.
 
@@ -22,8 +53,13 @@ def normalize(text: str) -> str:
     "Brazil: Campeonato Brasileiro Série A" and "Brazil: Serie A" as separate
     leagues, splitting one real fixture into two rows with different
     predictions.
+
+    NFKD is not enough on its own, though - see _UNDECOMPOSED above for the
+    letters it cannot take apart, and the six duplicate clubs and players that
+    survived because of it.
     """
-    decomposed = unicodedata.normalize("NFKD", text or "")
+    folded = "".join(_UNDECOMPOSED.get(ch, ch) for ch in (text or ""))
+    decomposed = unicodedata.normalize("NFKD", folded)
     ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
     return re.sub(r"[^a-z0-9]+", " ", ascii_only.lower()).strip()
 
