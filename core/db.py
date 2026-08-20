@@ -186,6 +186,38 @@ CREATE TABLE IF NOT EXISTS players (
     updated_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Where a player was, and when. players.team_id answers "who is at this club
+-- NOW"; this answers "who was at this club THEN", and the two are different
+-- questions that were being answered by the same single column.
+--
+-- Built because a transfer used to create a DUPLICATE PLAYER rather than a
+-- move: ingestion/squads_ingestion.py looked a player up by (team_id,
+-- normalized_name), so the same man at a new club could never match his own
+-- row. Measured 2026-08-20: 1,036 of 7,375 player rows were the same person
+-- under more than one club - Harry Kane existed twice, at Bayern and at
+-- Tottenham, and the goalscorer page offered him as a Spurs candidate while
+-- his scoring record sat split across two ids, so neither one saw his real
+-- rate.
+--
+-- to_date NULL means "still there". A move closes the open row and opens a new
+-- one, so the history is a chain rather than a set of overlapping claims, and
+-- "which club did he score that for" stays answerable after he leaves.
+CREATE TABLE IF NOT EXISTS player_team_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    player_id INTEGER NOT NULL REFERENCES players(id),
+    team_id INTEGER NOT NULL REFERENCES teams(id),
+    from_date TEXT NOT NULL DEFAULT (datetime('now')),
+    to_date TEXT,
+    -- Which provider observed the player in this squad, and how much that is
+    -- worth. A monthly Kaggle dump saying "Kane plays for Tottenham" is a
+    -- statement about the past; a live squad fetch is a statement about now,
+    -- and without this column the older one silently won on recency of write.
+    source_provider TEXT,
+    confidence REAL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(player_id, team_id, from_date)
+);
+
 CREATE TABLE IF NOT EXISTS player_match_stats (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     player_id INTEGER NOT NULL REFERENCES players(id),
@@ -568,6 +600,14 @@ CREATE INDEX IF NOT EXISTS idx_matches_status_away ON matches(status, away_team_
 CREATE INDEX IF NOT EXISTS idx_matches_referee ON matches(referee, match_date);
 CREATE INDEX IF NOT EXISTS idx_standings_league_season ON standings(league_id, season, snapshot_date);
 CREATE INDEX IF NOT EXISTS idx_player_match_stats_player ON player_match_stats(player_id);
+CREATE INDEX IF NOT EXISTS idx_player_team_history_player ON player_team_history(player_id);
+-- Partial index on the open spells only: "who is in this squad now" is the
+-- question asked on every goalscorer prediction, and it is a small slice of a
+-- table that only grows.
+CREATE INDEX IF NOT EXISTS idx_player_team_history_current
+    ON player_team_history(team_id) WHERE to_date IS NULL;
+-- The duplicate hunt groups by name, and it walks every player row.
+CREATE INDEX IF NOT EXISTS idx_players_normalized_name ON players(normalized_name);
 CREATE INDEX IF NOT EXISTS idx_odds_match_market ON odds(match_id, market);
 -- odds is an append-only time series, so "current price" means the latest row
 -- per (match, bookmaker, market, selection) - one upcoming match already

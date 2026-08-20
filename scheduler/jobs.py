@@ -203,6 +203,21 @@ def job_run_agents():
     logger.info(f"agents: {run_agents_for_upcoming()}")
 
 
+def job_reconcile_squads():
+    """Keep every player attached to the club he actually plays for.
+
+    Runs after the squad ingest rather than instead of it: that job fetches
+    rosters, this one decides what a roster MEANS when a name it contains is
+    already on file somewhere else. Before ingestion/player_identity.py existed
+    the answer was "create a second person", which is how Harry Kane came to be
+    a Tottenham goalscorer candidate while playing for Bayern.
+    """
+    from agents.squad_reconciler import agent
+    result = agent.run({})
+    logger.info("squad_reconciler: %s", result.summary)
+    return result.summary
+
+
 def job_ingest_squads_and_player_stats():
     logger.info(f"squads: {ingest_squads_for_upcoming_teams()}")
     # Season scorer tables first: football-data.org has no daily cap, so this

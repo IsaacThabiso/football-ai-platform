@@ -160,6 +160,18 @@ JOBS: tuple[Job, ...] = (
         IntervalTrigger(hours=6), max_runtime=90 * MINUTE, expected_interval=6 * HOUR, lane=BULK_LANE),
     Job("squads_player_stats", jobs.job_ingest_squads_and_player_stats,
         IntervalTrigger(hours=3), max_runtime=HOUR, expected_interval=3 * HOUR, lane=BULK_LANE),
+    # Runs at half the cadence of the squad fetch above and reads the same
+    # feeds, because the question it answers is different: that job asks "who is
+    # in this squad", this one asks "and is that where we already had him".
+    # Before ingestion/player_identity.py the answer to a mismatch was to invent
+    # a second person - which is how Harry Kane ended up a Tottenham goalscorer
+    # candidate while playing for Bayern, with his 175 goals split across two
+    # ids so neither showed his real rate.
+    #
+    # Bulk lane: it walks up to 25 clubs and makes a provider call for each.
+    Job("reconcile_squads", jobs.job_reconcile_squads,
+        IntervalTrigger(hours=6), max_runtime=45 * MINUTE,
+        expected_interval=6 * HOUR, lane=BULK_LANE),
     # Eight agents x forty fixtures, each doing its own network calls in
     # sequence. The slowest thing on the queue, and the reason lanes exist.
     Job("run_agents", jobs.job_run_agents,

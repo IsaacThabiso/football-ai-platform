@@ -18,6 +18,7 @@ import re
 
 from core.db import get_connection
 from core.orchestrator import call_specific
+from ingestion.player_identity import upsert_player
 from ingestion.common import normalize
 
 logger = logging.getLogger(__name__)
@@ -59,24 +60,19 @@ def _team_core(name: str) -> str:
 
 
 def _upsert_player(conn, name: str, team_id: int, position: str | None, source_provider: str,
-                    provider_player_id: str | None = None, dob: str | None = None, nationality: str | None = None) -> int:
-    norm = normalize(name)
-    row = conn.execute(
-        "SELECT id FROM players WHERE team_id=? AND normalized_name=?", (team_id, norm)
-    ).fetchone()
-    if row:
-        conn.execute(
-            "UPDATE players SET position=COALESCE(?, position), updated_at=datetime('now') WHERE id=?",
-            (position, row["id"]),
-        )
-        return row["id"]
-    cur = conn.execute(
-        "INSERT INTO players (name, normalized_name, team_id, position, date_of_birth, nationality, "
-        "source_provider, external_ids) VALUES (?,?,?,?,?,?,?,?)",
-        (name, norm, team_id, position, dob, nationality, source_provider,
-         f'{{"{source_provider}": "{provider_player_id}"}}' if provider_player_id else None),
-    )
-    return cur.lastrowid
+                    provider_player_id: str | None = None, dob: str | None = None,
+                    nationality: str | None = None) -> int | None:
+    """Delegates to ingestion/player_identity.py. Returns None if ambiguous.
+
+    This used to look a player up by (team_id, normalized_name), which cannot
+    match a man who has changed club - so a transfer produced a second row
+    instead of a move, and 1,036 of 7,375 player rows ended up being the same
+    person under more than one badge. Identity must not involve the team; see
+    that module's docstring for the Harry Kane case in full.
+    """
+    return upsert_player(conn, name, team_id, source_provider=source_provider,
+                         position=position, provider_player_id=provider_player_id,
+                         dob=dob, nationality=nationality)
 
 
 def _resolve_thesportsdb_team_id(conn, team_id: int, team_name: str) -> str | None:
@@ -159,8 +155,12 @@ def ingest_squad_for_team(conn, team_id: int, team_name: str) -> tuple[int, str]
             count = 0
             for entry in r.data:
                 for p in entry.get("players", []):
-                    _upsert_player(conn, p.get("name", "Unknown"), team_id, p.get("position"), "api_football", p.get("id"))
-                    count += 1
+                    # None means the name was too ambiguous to attach to a
+                    # person, and a player nobody could identify must not be
+                    # counted as one that was added.
+                    if _upsert_player(conn, p.get("name", "Unknown"), team_id,
+                                      p.get("position"), "api_football", p.get("id")):
+                        count += 1
             if count:
                 conn.commit()
                 return count, "structured"
@@ -178,11 +178,11 @@ def ingest_squad_for_team(conn, team_id: int, team_name: str) -> tuple[int, str]
                 if position and NON_PLAYING_ROLE_RE.search(position):
                     skipped_staff += 1
                     continue
-                _upsert_player(
+                if _upsert_player(
                     conn, name, team_id, position, "thesportsdb",
                     p.get("idPlayer"), p.get("dateBorn"), p.get("strNationality"),
-                )
-                count += 1
+                ):
+                    count += 1
             if count:
                 conn.commit()
                 if skipped_staff:
