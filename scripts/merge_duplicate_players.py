@@ -162,6 +162,89 @@ def _merge_external_ids(conn, keep: int, rows) -> None:
                      (json.dumps(merged), keep))
 
 
+# --- Near-miss names -------------------------------------------------------
+#
+# The exact pass groups on normalized_name, so a MISSPELLING escapes it
+# entirely. Measured after that pass ran: Guirassy still sat as three rows -
+# "Sehrou Guirassy" and "Serhou Guirassy" both at Borussia Dortmund, plus
+# "Herba Guirassy" at Nantes. The first two are one man with a transposition;
+# their names differ, so nothing collided, and his goal record stayed split the
+# same way Kane's had been.
+#
+# This pass PROPOSES and never merges. Fuzzy matching is exactly how two real
+# players get silently welded into one - and unlike the exact pass there is no
+# clean evidence to lean on, only a similarity score. So every candidate goes
+# to the review queue with the facts a human needs to decide, and nothing acts
+# on it.
+
+# Below this, pairs are noise. Calibrated against the case that motivated it:
+# "sehrou guirassy" vs "serhou guirassy" scores 0.94, while genuinely different
+# team-mates with similar names sit far lower.
+FUZZY_MIN_RATIO = 0.88
+
+# Names shorter than this are too easy to match by accident - single-name
+# Brazilian players ("Allan", "Danilo", "Vitinha") would pair with each other
+# on almost any threshold, and this database already holds several of each.
+FUZZY_MIN_LENGTH = 6
+
+FUZZY_KIND = "player_identity_fuzzy"
+
+
+def _blocking_key(normalized_name: str) -> str:
+    """Cheap bucket so only plausible pairs are compared.
+
+    Blocks on the first four characters of the LAST token, which is the surname
+    for nearly every name in this data. That survives a first-name typo
+    ("Sehrou"/"Serhou") and a surname typo ("Guirassy"/"Guirassi") alike, while
+    keeping buckets small enough that this stays a few thousand comparisons
+    instead of the 18.9 million a full pairwise sweep would need.
+    """
+    tokens = normalized_name.split()
+    return tokens[-1][:4] if tokens else ""
+
+
+def find_similar_names(conn) -> list[dict]:
+    """Pairs of DIFFERENT names that may be one person. Never merges."""
+    from difflib import SequenceMatcher
+
+    buckets = defaultdict(list)
+    for r in conn.execute(
+            "SELECT p.id, p.name, p.normalized_name, p.team_id, t.name AS club, "
+            "       p.date_of_birth, p.source_provider "
+            "FROM players p LEFT JOIN teams t ON t.id = p.team_id"):
+        if len(r["normalized_name"]) >= FUZZY_MIN_LENGTH:
+            buckets[_blocking_key(r["normalized_name"])].append(r)
+
+    proposals = []
+    for rows in buckets.values():
+        for i, a in enumerate(rows):
+            for b in rows[i + 1:]:
+                if a["normalized_name"] == b["normalized_name"]:
+                    continue  # the exact pass owns these
+                ratio = SequenceMatcher(None, a["normalized_name"],
+                                        b["normalized_name"]).ratio()
+                if ratio < FUZZY_MIN_RATIO:
+                    continue
+                same_club = a["team_id"] is not None and a["team_id"] == b["team_id"]
+                proposals.append({
+                    "a": a, "b": b, "ratio": ratio, "same_club": same_club,
+                    "attached": (_attachment_counts(conn, a["id"]),
+                                 _attachment_counts(conn, b["id"])),
+                })
+    # Strongest first: two near-identical names at the SAME club is about as
+    # close to a certain misspelling as this gets without a date of birth.
+    proposals.sort(key=lambda p: (p["same_club"], p["ratio"]), reverse=True)
+    return proposals
+
+
+def _fuzzy_evidence(p: dict) -> tuple[str, str]:
+    a, b = p["a"], p["b"]
+    query = f"{a['name']} ~ {b['name']}"
+    context = (f"{p['ratio']:.0%} name similarity; "
+               + ("both at the same club" if p["same_club"] else "different clubs"))
+    return query, context
+
+
 def _backup(conn) -> Path:
     """Copy the player tables to a small side database before deleting anything.
 
@@ -188,10 +271,39 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--apply", action="store_true", help="write the merges (default: report only)")
     ap.add_argument("--limit", type=int, default=0, help="only process this many groups")
+    ap.add_argument("--fuzzy", action="store_true",
+                    help="also hunt near-miss names and queue them for review. "
+                         "Never merges them - fuzzy matching is how two real players "
+                         "get welded into one, so a human decides.")
     a = ap.parse_args()
 
     conn = get_connection()
     try:
+        if a.fuzzy:
+            proposals = find_similar_names(conn)
+            print(f"near-miss name pairs: {len(proposals)}\n")
+            for p in proposals[:15]:
+                q, ctx = _fuzzy_evidence(p)
+                print(f"  {q[:52]:52} {ctx}")
+                print(f"      {p['a']['club'] or '-'} / {p['b']['club'] or '-'}"
+                      f"   attached rows {p['attached'][0]} vs {p['attached'][1]}")
+            if a.apply:
+                queued = 0
+                for p in proposals:
+                    q, ctx = _fuzzy_evidence(p)
+                    queued += conn.execute(
+                        "INSERT OR IGNORE INTO entity_resolutions (kind, query, context, "
+                        "resolved_value, confidence, evidence, source_provider) "
+                        "VALUES (?,?,?,NULL,?,?,'local')",
+                        (FUZZY_KIND, q, ctx, round(p["ratio"], 3),
+                         f"player ids {p['a']['id']} and {p['b']['id']}")).rowcount
+                conn.commit()
+                print(f"\nqueued {queued} new pair(s) for review "
+                      f"(kind='{FUZZY_KIND}'); none merged.")
+            else:
+                print("\nreport only - re-run with --fuzzy --apply to queue these for review.")
+            return 0
+
         groups = defaultdict(list)
         for r in conn.execute(
                 "SELECT id, name, normalized_name, team_id, date_of_birth, external_ids, "
@@ -234,6 +346,25 @@ def main() -> int:
             for loser in losers:
                 _repoint(conn, keep["id"], loser["id"])
 
+        stale = 0
+        if a.apply:
+            # Predictions written before the merge still name the club the
+            # player was wrongly attached to, so the goalscorer page keeps
+            # showing Kane at Tottenham even after players is correct. Clear
+            # them for UPCOMING fixtures only and let the next pass rebuild
+            # them.
+            #
+            # Deliberately not for finished matches: there the stored club is
+            # what we believed when the pick was made, and /goalscorers grades
+            # past picks against exactly that. Rewriting history to match what
+            # we know now would flatter the record.
+            stale = conn.execute(
+                "DELETE FROM player_goal_predictions WHERE match_id IN "
+                "  (SELECT id FROM matches WHERE status='SCHEDULED' "
+                "   AND date(match_date) >= date('now')) "
+                "AND team_id IS NOT (SELECT team_id FROM players WHERE id = player_id)"
+            ).rowcount
+
         spells = 0
         if a.apply:
             # Open a spell for everyone who has a club but no history yet.
@@ -259,6 +390,8 @@ def main() -> int:
         print(f"  sent for review         : {reviewed}")
         if spells:
             print(f"  opened current spells   : {spells}")
+        if stale:
+            print(f"  stale picks cleared     : {stale}")
         print("\napplied." if a.apply else "\nreport only - re-run with --apply to write.")
         return 0
     finally:
