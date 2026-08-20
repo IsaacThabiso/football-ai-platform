@@ -465,6 +465,17 @@ def find_duplicate_matches(conn) -> list[tuple[int, list[int]]]:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--apply", action="store_true", help="actually write changes (default is a dry run)")
+    # Scoping exists because the phases have very different blast radii. The
+    # full run rewrites leagues, shadow leagues, club-name variants, teams,
+    # fixtures and self-play rows in one pass - correct when all of those are
+    # wanted, and far more than is wanted when the only thing that changed is
+    # that four clubs became visible as duplicates.
+    #
+    # `teams` is the exact-name merge ONLY (find_duplicate_teams). It excludes
+    # find_variant_teams, which is the judgement-call tier - "VfL Bochum 1848"
+    # against "Bochum" - and belongs to a decision someone has actually made.
+    parser.add_argument("--only", choices=("all", "teams"), default="all",
+                        help="limit which merges run (default: all)")
     args = parser.parse_args()
 
     # Club names carry characters outside the Windows console's cp1252 default
@@ -535,6 +546,24 @@ def main() -> int:
         shutil.copy2(DB_PATH, backup)
         conn = get_connection()
         print("backup complete")
+
+        if args.only == "teams":
+            # Exact-name duplicates only, and deliberately NOT the fixture pass
+            # that normally follows. Repointing a club's matches does expose
+            # fixture duplicates - that is why the full run re-derives them
+            # afterwards - but acting on those is a separate decision about a
+            # different table, and running it unasked is exactly the wider blast
+            # radius this flag exists to avoid. `--only all` still does both.
+            merged_teams = 0
+            for keeper, dups in find_duplicate_teams(conn):
+                for dup in dups:
+                    _repoint_team(conn, keeper, dup)
+                    merged_teams += 1
+            conn.commit()
+            print(f"merged {merged_teams} duplicate teams")
+            print("\nteams only - leagues, club-name variants, fixtures and self-play rows "
+                  "were left alone.")
+            return 0
 
         merged_leagues = merged_matches = 0
         for members in league_groups.values():
