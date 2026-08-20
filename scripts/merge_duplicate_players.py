@@ -153,6 +153,37 @@ def _repoint(conn, keep: int, drop: int) -> None:
     conn.execute("DELETE FROM players WHERE id=?", (drop,))
 
 
+def _inherit_details(conn, keep: int, rows) -> list[str]:
+    """Carry facts the survivor lacks off the rows about to be deleted.
+
+    The survivor is chosen for having the most DATA attached, which is not the
+    same as knowing the most ABOUT the player. Ballard is the case: #5735 has
+    two seasons of goals and no date of birth, while #126 has a date of birth
+    and a position and no seasons. Deleting #126 without this throws away the
+    only dob either row had - and dob is what lets resolve_player match this man
+    across providers in future, so losing it makes the next duplicate harder to
+    catch, not merely poorer.
+
+    COALESCE semantics: a field the survivor already has is never overwritten.
+    """
+    taken = []
+    for column in ("date_of_birth", "position", "nationality"):
+        current = conn.execute(
+            f"SELECT {column} FROM players WHERE id=?", (keep,)).fetchone()[0]
+        if current:
+            continue
+        for row in rows:
+            if row["id"] == keep:
+                continue
+            value = conn.execute(
+                f"SELECT {column} FROM players WHERE id=?", (row["id"],)).fetchone()
+            if value and value[0]:
+                conn.execute(f"UPDATE players SET {column}=? WHERE id=?", (value[0], keep))
+                taken.append(f"{column}={value[0]}")
+                break
+    return taken
+
+
 def _merge_external_ids(conn, keep: int, rows) -> None:
     import json
     merged = {}
@@ -272,6 +303,12 @@ def main() -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--apply", action="store_true", help="write the merges (default: report only)")
     ap.add_argument("--limit", type=int, default=0, help="only process this many groups")
+    ap.add_argument("--merge-ids", action="append", default=[], metavar="A,B[,C]",
+                    help="merge these player ids into one, because a HUMAN decided they are "
+                         "one person. Repeatable. This is the only path that merges on a "
+                         "judgement rather than on evidence, which is why it takes explicit "
+                         "ids and never a name - so the decision is recorded in the command, "
+                         "not inferred from a threshold.")
     ap.add_argument("--fuzzy", action="store_true",
                     help="also hunt near-miss names and queue them for review. "
                          "Never merges them - fuzzy matching is how two real players "
@@ -280,6 +317,39 @@ def main() -> int:
 
     conn = get_connection()
     try:
+        if a.merge_ids:
+            for spec in a.merge_ids:
+                ids = [int(x) for x in spec.replace(" ", "").split(",") if x]
+                rows = conn.execute(
+                    "SELECT id, name, normalized_name, team_id, date_of_birth, external_ids, "
+                    f"source_provider FROM players WHERE id IN ({','.join('?'*len(ids))})",
+                    ids).fetchall()
+                missing = set(ids) - {r["id"] for r in rows}
+                if missing:
+                    print(f"  no such player id(s): {sorted(missing)} - skipping {spec}")
+                    continue
+                if len(rows) < 2:
+                    print(f"  {spec} names fewer than two players - skipping")
+                    continue
+                keep = _survivor(conn, rows)
+                losers = [r for r in rows if r["id"] != keep["id"]]
+                print(f"  {keep['name']} (#{keep['id']}) <- "
+                      + ", ".join(f"{r['name']} (#{r['id']})" for r in losers))
+                if not a.apply:
+                    continue
+                _merge_external_ids(conn, keep["id"], rows)
+                inherited = _inherit_details(conn, keep["id"], rows)
+                if inherited:
+                    print(f"      carried over: {', '.join(inherited)}")
+                for loser in losers:
+                    _repoint(conn, keep["id"], loser["id"])
+            if a.apply:
+                conn.commit()
+                print("\nmerged.")
+            else:
+                print("\nreport only - re-run with --apply.")
+            return 0
+
         if a.fuzzy:
             proposals = find_similar_names(conn)
             print(f"near-miss name pairs: {len(proposals)}\n")
