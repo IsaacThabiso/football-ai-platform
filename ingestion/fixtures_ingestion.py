@@ -11,7 +11,7 @@ from core.db import get_connection
 from core.orchestrator import call, call_specific
 from core.provider_registry import registry
 from core.quota_tracker import usage_fraction
-from ingestion.common import resolve_league, resolve_team, upsert_match
+from ingestion.common import PlaceholderTeam, resolve_league, resolve_team, upsert_match
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +36,7 @@ def _norm_status(raw: str | None) -> str:
 
 def _ingest_normalized(conn, items: list[dict], provider_name: str) -> int:
     count = 0
+    skipped_placeholders = 0
     for item in items:
         try:
             league_id = resolve_league(
@@ -50,9 +51,19 @@ def _ingest_normalized(conn, items: list[dict], provider_name: str) -> int:
                 home_score_ht=item.get("home_score_ht"), away_score_ht=item.get("away_score_ht"),
             )
             count += 1
+        except PlaceholderTeam as e:
+            # Expected, not broken. A provider publishes the bracket before the
+            # ties are decided ("Winner Match 16 vs Winner Match 14"), and the
+            # right response is to wait for the real names rather than to store
+            # a fixture nobody can be credited with. Logged at info so it does
+            # not read as a fault in the alert-shaped WARNING stream.
+            skipped_placeholders += 1
+            logger.info(f"{provider_name}: skipping undecided tie - {e}")
         except Exception as e:
             logger.warning(f"{provider_name} fixture normalize/upsert failed for item {item.get('provider_match_id')}: {e}")
     conn.commit()
+    if skipped_placeholders:
+        logger.info(f"{provider_name}: {skipped_placeholders} undecided tie(s) skipped")
     return count
 
 

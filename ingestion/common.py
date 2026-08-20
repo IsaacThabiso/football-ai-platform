@@ -240,6 +240,50 @@ def _remember_league_mapping(conn, league_id, provider_name, provider_league_id)
     )
 
 
+# Names that describe a SLOT in a draw rather than a club. Providers publish a
+# cup bracket before the ties are decided - "Winner Match 16 vs Winner Match 14"
+# - and those strings arrived here as team names like any other.
+#
+# The cost was not the seven junk rows. It was that the provider later attached
+# a RESULT to the stub instead of replacing the names, so the database held
+# "Winner Match 16 0-1 Winner Match 14" as a finished match, and the platform
+# spent real work on it: 90 odds rows, 128 predictions and 151 research
+# findings, on a fixture whose participants were unknown. Those scores are
+# unattributable - no club can be credited with them - so they are not thin
+# data, they are no data wearing a match's clothes.
+#
+# Matched on the whole normalized name, never a substring: "Winners FC" and
+# "Racing Club de Lens" are real clubs, and a loose rule here silently discards
+# fixtures that matter.
+# `\s*\d+` rather than a word boundary after the round marker: brackets are
+# written "QF1" as often as "QF 1", and normalize() does not split letters from
+# digits, so `qf\b` cannot match "qf1" - the digit is a word character. The
+# number is required, which is also what keeps "Winners FC" out: that has no
+# round to point at.
+_PLACEHOLDER_TEAM_RE = re.compile(
+    r"^(?:"
+    r"(?:winner|loser|runner up|runners up)(?:\s+of)?\s+(?:match|game|tie|qf|sf|r)\s*\d+.*"
+    r"|(?:winner|loser)\s+(?:group|grp)\s+\w+"
+    r"|match\s*\d+|qualifier\s*\d+|winner\s*\d+|loser\s*\d+"
+    r"|tbd|tba|to be (?:decided|confirmed|announced)|bye|unknown|n a"
+    r")$"
+)
+
+
+def is_placeholder_team(name: str) -> bool:
+    """Whether this names a bracket slot rather than a club."""
+    return bool(_PLACEHOLDER_TEAM_RE.match(normalize(name)))
+
+
+class PlaceholderTeam(ValueError):
+    """Raised rather than returned, so a caller cannot mistake it for an id.
+
+    Returning None would make every call site responsible for remembering to
+    check, and the failure of forgetting is silent - a match row pointing at
+    team 0, or at whatever the next statement inserted.
+    """
+
+
 def resolve_team(
     conn: sqlite3.Connection,
     name: str,
@@ -247,6 +291,8 @@ def resolve_team(
     provider_name: str,
     provider_team_id: str | None = None,
 ) -> int:
+    if is_placeholder_team(name):
+        raise PlaceholderTeam(f"{name!r} names a draw slot, not a club")
     if provider_team_id:
         row = conn.execute(
             "SELECT team_id FROM team_provider_map WHERE provider_name=? AND provider_team_id=?",

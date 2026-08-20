@@ -428,6 +428,34 @@ def find_affix_only_variants(conn) -> tuple[list[dict], list[dict]]:
     return safe, rejected
 
 
+def find_placeholder_teams(conn) -> list[dict]:
+    """Team rows that name a slot in a draw rather than a club.
+
+    DELETED, not merged, and that is the only honest option: "Winner Match 16"
+    cannot be folded into any club, because nothing records which club it turned
+    out to be. ingestion/common.py::is_placeholder_team now refuses to create
+    them; this removes the seven already here.
+
+    What makes them worth removing rather than tolerating is what got attached.
+    The provider published the bracket, then later hung a RESULT on the stub
+    instead of replacing the names, so the database holds "Winner Match 16 0-1
+    Winner Match 14" as a finished match - and the platform spent 90 odds rows,
+    128 predictions and 151 research findings on fixtures whose participants
+    were unknown. An unattributable score is not thin data; no club can be
+    credited with it, so it can never inform anything.
+    """
+    from ingestion.common import is_placeholder_team
+
+    out = []
+    for row in conn.execute(
+            "SELECT t.id, t.name, "
+            "  (SELECT COUNT(*) FROM matches m WHERE m.home_team_id=t.id OR m.away_team_id=t.id) n "
+            "FROM teams t"):
+        if is_placeholder_team(row["name"]):
+            out.append({"id": row["id"], "name": row["name"], "n_matches": row["n"]})
+    return out
+
+
 def resolve_variant_chains(pairs: list[dict]) -> list[tuple[int, list[int], dict]]:
     """Collapse overlapping pairs into (canonical, [drops], names) per club.
 
@@ -585,7 +613,7 @@ def main() -> int:
     # `teams` is the exact-name merge ONLY (find_duplicate_teams). It excludes
     # find_variant_teams, which is the judgement-call tier - "VfL Bochum 1848"
     # against "Bochum" - and belongs to a decision someone has actually made.
-    parser.add_argument("--only", choices=("all", "teams", "affix-variants"), default="all",
+    parser.add_argument("--only", choices=("all", "teams", "affix-variants", "placeholders"), default="all",
                         help="limit which merges run (default: all)")
     args = parser.parse_args()
 
@@ -657,6 +685,49 @@ def main() -> int:
         shutil.copy2(DB_PATH, backup)
         conn = get_connection()
         print("backup complete")
+
+        if args.only == "placeholders":
+            ghosts = find_placeholder_teams(conn)
+            ids = [g["id"] for g in ghosts]
+            if not ids:
+                print("no placeholder team rows found")
+                return 0
+            q = ",".join("?" * len(ids))
+            doomed = [r["id"] for r in conn.execute(
+                f"SELECT id FROM matches WHERE home_team_id IN ({q}) OR away_team_id IN ({q})",
+                ids + ids)]
+            # Children before parents, and foreign keys off for the sweep - the
+            # same reasoning as the fixture pass below: none of these FK columns
+            # is indexed, so an ON delete re-scans 1.3M odds rows per match.
+            conn.execute("PRAGMA foreign_keys=OFF")
+            removed = {}
+            if doomed:
+                mq = ",".join("?" * len(doomed))
+                for table in ("predictions", "odds", "player_goal_predictions", "match_stats",
+                              "corners", "match_provider_map", "match_research",
+                              "player_match_stats", "standings_mismatches"):
+                    try:
+                        removed[table] = conn.execute(
+                            f"DELETE FROM {table} WHERE match_id IN ({mq})", doomed).rowcount
+                    except Exception:
+                        pass
+                removed["matches"] = conn.execute(
+                    f"DELETE FROM matches WHERE id IN ({mq})", doomed).rowcount
+            for table, column in _TEAM_REFERENCING_COLUMNS:
+                try:
+                    conn.execute(f"DELETE FROM {table} WHERE {column} IN ({q})", ids)
+                except Exception:
+                    pass
+            removed["teams"] = conn.execute(
+                f"DELETE FROM teams WHERE id IN ({q})", ids).rowcount
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.commit()
+            for t, n in removed.items():
+                if n:
+                    print(f"  deleted {n:>4} from {t}")
+            print(f"\nremoved {len(ids)} placeholder team rows and "
+                  f"{len(doomed)} unattributable match(es)")
+            return 0
 
         if args.only == "affix-variants":
             # One survivor per club, chains resolved first - see

@@ -10,7 +10,7 @@ from datetime import date
 
 from core.db import get_connection
 from core.orchestrator import call, call_specific
-from ingestion.common import resolve_league, resolve_team
+from ingestion.common import PlaceholderTeam, resolve_league, resolve_team
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +73,12 @@ def _try_standings_fallback(conn, league_id: int, season: str, snapshot_date: st
         return 0
     count = 0
     for row in normalizer(r.data):
-        team_id = resolve_team(conn, row["team_name"], league_id, r.provider, row["provider_team_id"])
+        try:
+            team_id = resolve_team(conn, row["team_name"], league_id, r.provider, row["provider_team_id"])
+        except PlaceholderTeam:
+            # A league table should never contain a draw slot, but one bad row
+            # must cost one row - not the whole league's standings.
+            continue
         _upsert_standing(conn, league_id, season, team_id, row, r.provider, snapshot_date)
         count += 1
     return count
