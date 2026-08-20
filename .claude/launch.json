@@ -3,8 +3,13 @@
   "configurations": [
     {
       "name": "football-ai-web",
-      "url": "http://localhost:8000",
-      "port": 8000
+      "runtimeExecutable": ".venv/Scripts/python.exe",
+      "runtimeArgs": [
+        "-c",
+        "import os; os.environ['WEB_PORT']='8010'; import app.serve as s; s.main()"
+      ],
+      "port": 8010,
+      "url": "http://localhost:8010"
     }
   ]
 }
