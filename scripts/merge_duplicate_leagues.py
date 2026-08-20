@@ -358,12 +358,123 @@ def _repoint_league(conn, keep: int, drop: int) -> None:
 # player_match_stats, player_goal_predictions, standings_mismatches (which has
 # TWO team columns) and player_season_stats - were left pointing at a team about
 # to be deleted, and the DELETE raised IntegrityError.
+# Every column pointing at teams(id). A table missing from here is not a
+# cosmetic omission: _repoint_team deletes the losing row at the end, and the
+# foreign key then refuses, aborting the whole merge. player_team_history was
+# added to the schema without being added here and did exactly that -
+# tests/test_merge_references.py now fails if the two drift apart again, which
+# is cheaper than finding out mid-merge.
 _TEAM_REFERENCING_COLUMNS = (
     ("standings", "team_id"), ("players", "team_id"), ("team_provider_map", "team_id"),
     ("player_match_stats", "team_id"), ("player_goal_predictions", "team_id"),
-    ("player_season_stats", "team_id"),
+    ("player_season_stats", "team_id"), ("player_team_history", "team_id"),
     ("standings_mismatches", "top_team_id"), ("standings_mismatches", "bottom_team_id"),
 )
+
+
+# --- Affix-only club-name variants -----------------------------------------
+#
+# find_variant_teams reports 144 pairs it will not act on, and they are not one
+# kind of thing. Three kinds share that list:
+#
+#   punctuation      "FC Barcelona" / "Barcelona", "Bolton Wanderers FC" /
+#                    "Bolton Wanderers". One club, one club-type abbreviation.
+#   ambiguous        "UD Logroñés" / "SD Logroñés" are TWO CLUBS in one city.
+#                    "Gimnasia L.P." / "Gimnasia M." are La Plata and Mendoza.
+#   not clubs        "Winner Match 16" / "Winner Match 19" - cup-bracket
+#                    placeholders that became team rows.
+#
+# This finds the first kind and nothing else, by requiring one name to be the
+# other PLUS club-type affixes. A SUPERSET test, not affix-stripping, and the
+# difference is the whole safety argument: stripping reduces both "UD Logroñés"
+# and "SD Logroñés" to "logrones" and merges two real clubs, whereas neither is
+# a superset of the other so this refuses them. It refuses "Wolverhampton" /
+# "Wolves" too, which IS one club - accepting a miss to avoid that class of hit.
+_CLUB_TYPE_AFFIXES = {
+    "fc", "afc", "cf", "sc", "ac", "as", "ss", "ssc", "cd", "ud", "sd", "rc",
+    "sv", "vfl", "vfb", "fk", "nk", "hk", "gk", "if", "bk", "sk", "ck", "ks",
+    "cs", "us", "ad", "ca", "club", "cp", "sp", "spvgg", "fsv", "tsg", "tsv",
+    "bsc", "msv", "ssv", "vfr", "kfc", "fsc", "de", "futbol", "football",
+}
+
+# A stray with real history is not a punctuation artefact - it is a row
+# something has been writing to, and merging it moves matches that may not
+# belong. Two is the ceiling seen on the genuine artefacts in this data.
+MAX_STRAY_MATCHES = 2
+
+
+def find_affix_only_variants(conn) -> tuple[list[dict], list[dict]]:
+    """(safe, rejected) - pairs differing ONLY by club-type affixes.
+
+    Reads find_variant_teams' review list rather than re-deriving it, so this
+    can only ever narrow what that function already found.
+    """
+    _, review = find_variant_teams(conn)
+    safe, rejected = [], []
+    for p in review:
+        a, b = set(normalize(p["keep_name"]).split()), set(normalize(p["drop_name"]).split())
+        if a == b:
+            rejected.append({**p, "why": "identical once normalized - the exact pass owns this"})
+            continue
+        extra = (a - b) if a > b else (b - a) if b > a else None
+        if extra is None:
+            rejected.append({**p, "why": "neither name contains the other - may be two clubs"})
+        elif not extra <= _CLUB_TYPE_AFFIXES:
+            rejected.append({**p, "why": f"differs by {sorted(extra)}, not a club-type affix"})
+        elif p["n_drop"] > MAX_STRAY_MATCHES:
+            rejected.append({**p, "why": f"stray carries {p['n_drop']} matches, not an artefact"})
+        else:
+            safe.append({**p, "extra": sorted(extra)})
+    return safe, rejected
+
+
+def resolve_variant_chains(pairs: list[dict]) -> list[tuple[int, list[int], dict]]:
+    """Collapse overlapping pairs into (canonical, [drops], names) per club.
+
+    Pairs are proposed independently, so one club can appear in several of them
+    pointing at DIFFERENT survivors. Académico Viseu is three rows and three
+    pairs: #1143 into #1817, #6615 into #1143, and #6615 into #1817. Applied in
+    the order they arrive, the first deletes #1143 and the second then repoints
+    a row onto a team that no longer exists.
+
+    So the pairs are treated as edges of a graph and each connected component is
+    merged onto ONE survivor - the row carrying the most matches, so the least
+    history moves. Union-find rather than a special case for Viseu, because the
+    next chain will not be Viseu.
+    """
+    parent: dict[int, int] = {}
+
+    def find(x: int) -> int:
+        parent.setdefault(x, x)
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[ra] = rb
+
+    matches: dict[int, int] = {}
+    names: dict[int, str] = {}
+    for p in pairs:
+        union(p["keep"], p["drop"])
+        matches[p["keep"]] = max(matches.get(p["keep"], 0), p["n_keep"])
+        matches[p["drop"]] = max(matches.get(p["drop"], 0), p["n_drop"])
+        names[p["keep"]], names[p["drop"]] = p["keep_name"], p["drop_name"]
+
+    components: dict[int, list[int]] = defaultdict(list)
+    for team_id in parent:
+        components[find(team_id)].append(team_id)
+
+    out = []
+    for members in components.values():
+        canonical = max(members, key=lambda t: (matches.get(t, 0), -t))
+        drops = sorted(t for t in members if t != canonical)
+        if drops:
+            out.append((canonical, drops, names))
+    return out
 
 
 def _repoint_team(conn, keep: int, drop: int) -> None:
@@ -474,7 +585,7 @@ def main() -> int:
     # `teams` is the exact-name merge ONLY (find_duplicate_teams). It excludes
     # find_variant_teams, which is the judgement-call tier - "VfL Bochum 1848"
     # against "Bochum" - and belongs to a decision someone has actually made.
-    parser.add_argument("--only", choices=("all", "teams"), default="all",
+    parser.add_argument("--only", choices=("all", "teams", "affix-variants"), default="all",
                         help="limit which merges run (default: all)")
     args = parser.parse_args()
 
@@ -546,6 +657,24 @@ def main() -> int:
         shutil.copy2(DB_PATH, backup)
         conn = get_connection()
         print("backup complete")
+
+        if args.only == "affix-variants":
+            # One survivor per club, chains resolved first - see
+            # resolve_variant_chains for why sequential pairs corrupt.
+            safe, _rejected = find_affix_only_variants(conn)
+            merged = 0
+            for canonical, drops, names in resolve_variant_chains(safe):
+                for drop in drops:
+                    _repoint_team(conn, canonical, drop)
+                    merged += 1
+                if len(drops) > 1:
+                    print(f"  chain: {names.get(canonical, canonical)} <- "
+                          f"{', '.join(str(names.get(d, d)) for d in drops)}")
+            conn.commit()
+            print(f"merged {merged} affix-only club-name variants")
+            print("\naffix variants only - leagues, fixtures, ambiguous name pairs "
+                  "and self-play rows were left alone.")
+            return 0
 
         if args.only == "teams":
             # Exact-name duplicates only, and deliberately NOT the fixture pass
