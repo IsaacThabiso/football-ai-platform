@@ -613,6 +613,11 @@ def main() -> int:
     # `teams` is the exact-name merge ONLY (find_duplicate_teams). It excludes
     # find_variant_teams, which is the judgement-call tier - "VfL Bochum 1848"
     # against "Bochum" - and belongs to a decision someone has actually made.
+    parser.add_argument("--merge-team-ids", action="append", default=[], metavar="A,B[,C]",
+                        help="merge these team ids into one, because a HUMAN confirmed they are "
+                             "one club. Repeatable. Explicit ids rather than names, so the "
+                             "judgement lives in the command instead of in a rule that would "
+                             "also catch clubs sharing a word.")
     parser.add_argument("--only", choices=("all", "teams", "affix-variants", "placeholders"), default="all",
                         help="limit which merges run (default: all)")
     args = parser.parse_args()
@@ -628,6 +633,46 @@ def main() -> int:
 
     conn = get_connection()
     try:
+        if args.merge_team_ids:
+            for spec in args.merge_team_ids:
+                ids = [int(x) for x in spec.replace(" ", "").split(",") if x]
+                rows = conn.execute(
+                    "SELECT t.id, t.name, (SELECT COUNT(*) FROM matches m "
+                    "  WHERE m.home_team_id=t.id OR m.away_team_id=t.id) n "
+                    f"FROM teams t WHERE t.id IN ({','.join('?'*len(ids))})", ids).fetchall()
+                missing = set(ids) - {r["id"] for r in rows}
+                if missing:
+                    print(f"  no such team id(s): {sorted(missing)} - skipping {spec}")
+                    continue
+                # A club never plays itself, so a fixture between two of these
+                # rows would prove they are not one club - and this is the one
+                # path with no automatic evidence behind it, so it checks.
+                holes = ",".join("?" * len(ids))
+                met = conn.execute(
+                    f"SELECT count(*) FROM matches WHERE home_team_id IN ({holes}) "
+                    f"AND away_team_id IN ({holes})", ids + ids).fetchone()[0]
+                if met:
+                    print(f"  REFUSED {spec}: these rows have played each other {met} time(s) "
+                          f"- they are not one club")
+                    continue
+                keeper = max(rows, key=lambda r: (r["n"], -r["id"]))
+                losers = [r for r in rows if r["id"] != keeper["id"]]
+                total = keeper["n"] + sum(r["n"] for r in losers)
+                print(f"  {keeper['name']} (#{keeper['id']}, {keeper['n']} matches) <- "
+                      + ", ".join(f"{r['name']} (#{r['id']}, {r['n']})" for r in losers)
+                      + f"   -> {total} matches")
+                if not args.apply:
+                    continue
+                for loser in losers:
+                    _repoint_team(conn, keeper["id"], loser["id"])
+            if args.apply:
+                conn.commit()
+                print("\nmerged. Duplicate FIXTURES may now be visible that were hidden "
+                      "behind separate team ids - run a dry run to see them.")
+            else:
+                print("\nreport only - re-run with --apply.")
+            return 0
+
         league_groups = find_duplicate_groups(conn)
         dup_teams = find_duplicate_teams(conn)
         dup_matches = find_duplicate_matches(conn)
