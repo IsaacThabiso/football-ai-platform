@@ -72,6 +72,13 @@ REFERENCE_TABLES = (
     "entity_resolutions",
     "player_season_stats",
     "ingest_state",
+    # Copied whole rather than scoped to the match window: it is keyed on
+    # PLAYER, not match, and players come across whole. Small (one open row per
+    # player, plus a closed one per move) and load-bearing - it is what answers
+    # "which club did he score that for" after a transfer, and without it a
+    # fresh host cannot tell a move from a duplicate, which is the failure the
+    # table was added to end.
+    "player_team_history",
 )
 
 # Copied only for matches inside the window. Each maps to the column naming the
