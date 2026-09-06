@@ -125,29 +125,29 @@ class TestBounding:
 
         assert len(_selected(db_conn, limit=5)) == 5
 
-    def test_the_cap_leaves_the_pass_inside_its_own_interval(self):
-        """The constraint that actually binds, and the reason the fix was not
-        simply a bigger budget.
+    def test_the_count_alone_no_longer_claims_to_bound_the_pass(self):
+        """This test used to assert 300 x 4.2s fits the interval. It passed, and
+        it was wrong - not because the arithmetic failed but because the 4.2s
+        stopped being true. Re-measured 2026-09-06: mean 36s, spread 3.4s to
+        126s, so the same 300 fixtures is three hours and the supervisor killed
+        the pass twice in one night.
 
-        At the ~4.2s per fixture measured on 2026-08-19, a pass must finish
-        well inside the 30-minute interval - otherwise it runs back to back on
-        a lane shared with fourteen other jobs and nothing else ever runs.
+        A test that multiplies a cap by a hardcoded per-fixture cost is pinning
+        a measurement, not a property, and it goes stale silently. What must
+        hold is that SOMETHING bounds a pass below the interval, and that
+        something is now the deadline - see TestTimeBudget.
         """
         from scheduler.job_table import BY_ID
         job = BY_ID["generate_predictions"]
-        seconds_per_fixture = 4.2
-        estimated = jobs.PREDICTION_MAX_PER_PASS * seconds_per_fixture
-        assert estimated < job.expected_interval, (
-            f"a pass is ~{estimated / 60:.0f} min against a "
-            f"{job.expected_interval / 60:.0f} min interval - it would never yield the lane")
-        assert estimated < job.max_runtime
+        assert jobs.PREDICTION_TIME_BUDGET_SECONDS < job.expected_interval
 
-    def test_the_budget_is_headroom_not_the_limiter(self):
-        # The cap should be what bounds a pass; the budget exists to catch a
-        # genuinely stuck run on a slow machine, not to chop a healthy one.
+    def test_the_supervisor_budget_is_headroom_not_the_limiter(self):
+        # max_runtime exists to catch a genuinely stuck pass, not to chop a
+        # healthy one - so the job's own deadline has to bite first.
         from scheduler.job_table import BY_ID
         job = BY_ID["generate_predictions"]
         assert job.max_runtime > job.expected_interval
+        assert jobs.PREDICTION_TIME_BUDGET_SECONDS < job.max_runtime
 
     def test_the_lookahead_is_unchanged(self):
         # Bounding the PASS must not narrow the WINDOW - every fixture inside
@@ -176,3 +176,46 @@ class TestWindowIsStillFullyCovered:
             db_conn.commit()
 
         assert seen == set(ids), f"never reached: {set(ids) - seen}"
+
+
+class TestTimeBudget:
+    """A fixture count cannot bound work whose cost per fixture varies 37x.
+
+    Measured 2026-09-06 over six consecutive fixtures: 3.41s, 4.67s, 19.71s,
+    58.12s, 126.10s - mean 36s. The cap of 300 was sized at 4.2s on 2026-08-20,
+    so the same 300 fixtures became three hours and the supervisor killed the
+    pass mid-flight twice in one night:
+
+        generate_predictions has run 45 min against a budget of 45 min - wedged
+
+    A deadline does not care what a fixture costs, which is the whole point.
+    """
+
+    def test_the_budget_fits_inside_the_interval(self):
+        """The constraint that binds. A pass that outlives its own cadence never
+        yields the default lane, where fourteen other jobs are queued."""
+        from scheduler.job_table import BY_ID
+        job = BY_ID["generate_predictions"]
+        assert jobs.PREDICTION_TIME_BUDGET_SECONDS < job.expected_interval
+
+    def test_the_supervisor_budget_stays_headroom(self):
+        # max_runtime should catch a genuinely stuck pass, not chop a healthy
+        # one - so it has to sit well above the deadline the job keeps itself.
+        from scheduler.job_table import BY_ID
+        job = BY_ID["generate_predictions"]
+        assert job.max_runtime > jobs.PREDICTION_TIME_BUDGET_SECONDS * 1.5
+
+    def test_one_pathological_fixture_cannot_breach_the_supervisor_budget(self):
+        """Overshoot is bounded by the fixture already in flight, because the
+        deadline is checked BEFORE starting one rather than after finishing it.
+        The worst fixture measured was 126s; the gap has to absorb that."""
+        from scheduler.job_table import BY_ID
+        job = BY_ID["generate_predictions"]
+        worst_observed_fixture_seconds = 126
+        assert (jobs.PREDICTION_TIME_BUDGET_SECONDS
+                + worst_observed_fixture_seconds) < job.max_runtime
+
+    def test_the_count_cap_survives_as_a_ceiling(self):
+        # Kept, but it is no longer what bounds a pass - a cheap guard against
+        # selecting an absurd number of rows, not a runtime promise.
+        assert jobs.PREDICTION_MAX_PER_PASS > 0

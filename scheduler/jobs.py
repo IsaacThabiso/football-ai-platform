@@ -767,6 +767,36 @@ PREDICTION_COMMIT_BATCH = 25
 # ordering means nothing kicking off soon is ever the part left out.
 PREDICTION_MAX_PER_PASS = 300
 
+# What actually bounds a pass. The count above is now only a cheap ceiling.
+#
+# A fixture count cannot bound this work, because the work per fixture is not
+# roughly constant - measured 2026-09-06 over six consecutive fixtures:
+#
+#     fixture   features   32 markets   goalscorers    total
+#        341       0.73s        2.49s         0.18s     3.41s
+#        340       1.00s        1.72s         1.95s     4.67s
+#         17       0.56s        3.22s        15.93s    19.71s
+#     272751       1.96s       52.63s         3.53s    58.12s
+#        650      60.68s       62.57s         2.85s   126.10s
+#
+# A 37x spread, mean 36s. The cap of 300 was sized at 4.2s per fixture on
+# 2026-08-20; at 36s the same 300 fixtures is three hours, so the job blew its
+# 45-minute budget and the supervisor killed it mid-pass - "generate_predictions
+# has run 45 min against a budget of 45 min - wedged", twice in one night.
+#
+# Sizing the count to the mean would be sizing to a number that moves with the
+# database, the machine and which fixtures happen to be next. A deadline does
+# not care: 20 minutes is 20 minutes whether that buys 30 fixtures or 300, it
+# fits inside the 30-minute interval so the lane is always given back, and it
+# leaves the 45-minute budget as headroom for a single pathological fixture
+# rather than as the thing doing the limiting.
+#
+# Stopping early is safe only because of the ordering: unpredicted fixtures
+# first, soonest kickoff first. The pass always spends its budget on the
+# fixtures a visitor is most likely to be looking at, and the next pass
+# continues from where it stopped.
+PREDICTION_TIME_BUDGET_SECONDS = 20 * 60
+
 
 def job_generate_predictions():
     """The only writer of predictions/player_goal_predictions - never a Flask route.
@@ -813,7 +843,16 @@ def job_generate_predictions():
             (f"+{PREDICTION_LOOKAHEAD_DAYS} days",),
         ).fetchone()[0]
 
+        started = time.monotonic()
+        ran_out_of_time = False
         for match_row in matches:
+            # Checked BEFORE the fixture, not after: the budget is a promise to
+            # yield the lane, and a fixture measured at 126s would break it by
+            # 4 minutes if started with 1 second left. Overshoot is bounded by
+            # the cost of whichever fixture is already in flight.
+            if time.monotonic() - started > PREDICTION_TIME_BUDGET_SECONDS:
+                ran_out_of_time = True
+                break
             match_id = match_row["id"]
             try:
                 features = build_match_features(conn, match_id)
@@ -855,8 +894,14 @@ def job_generate_predictions():
     # Says how much of the window this pass covered, so "the job is keeping up"
     # is answerable from the log and from job_runs.detail rather than guessed.
     remaining = max(0, pending - n_matches)
+    # Distinguishes "finished the work" from "ran out of budget", which look
+    # identical in a row count and mean opposite things about whether the job is
+    # keeping up.
+    why = (f" - stopped on the {PREDICTION_TIME_BUDGET_SECONDS // 60} min budget"
+           if ran_out_of_time else "")
     summary = (f"predicted {n_matches} of {pending} fixtures in the window"
-               + (f", {remaining} for the next pass" if remaining else " (window complete)"))
+               + (f", {remaining} for the next pass" if remaining else " (window complete)")
+               + why)
     logger.info("generate_predictions: %s", summary)
     return summary
 
