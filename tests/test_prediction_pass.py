@@ -219,3 +219,45 @@ class TestTimeBudget:
         # Kept, but it is no longer what bounds a pass - a cheap guard against
         # selecting an absurd number of rows, not a runtime promise.
         assert jobs.PREDICTION_MAX_PER_PASS > 0
+
+
+class TestTheFastLaneStaysFast:
+    """A long job on the default lane starves everything queued behind it.
+
+    Measured 2026-09-06: ingest_corners ran 247 minutes against a 40-minute
+    budget while sitting on the default lane, and generate_predictions did not
+    run ONCE in the ten hours it held it - 32 executions skipped with "maximum
+    number of running instances reached". The dashboard stopped catching up, and
+    nothing about the prediction job itself was wrong.
+
+    This file's own header states the policy: long, network-bound, low-frequency
+    work goes on `bulk`. These pin it, because the cost of getting it wrong is
+    invisible until the fast lane has been blocked for hours.
+    """
+
+    def _default_lane_jobs(self):
+        from scheduler.job_table import DEFAULT_LANE, JOBS
+        return [j for j in JOBS if j.lane == DEFAULT_LANE]
+
+    def test_no_default_lane_job_may_outlast_the_prediction_interval(self):
+        """Anything on the fast lane must be able to finish before the next
+        prediction pass is due, or predictions are what gets skipped."""
+        from scheduler.job_table import BY_ID
+        interval = BY_ID["generate_predictions"].expected_interval
+        for job in self._default_lane_jobs():
+            assert job.max_runtime <= interval * 1.5, (
+                f"{job.id} may run {job.max_runtime // 60} min on the default lane, "
+                f"against a {interval // 60} min prediction interval - it can starve it")
+
+    def test_the_network_heavy_ingesters_are_on_bulk(self):
+        from scheduler.job_table import BULK_LANE, BY_ID
+        for job_id in ("ingest_corners", "ingest_odds", "ingest_research",
+                       "backfill_history", "run_agents"):
+            assert BY_ID[job_id].lane == BULK_LANE, (
+                f"{job_id} makes per-match provider calls and belongs on the bulk lane")
+
+    def test_the_fast_lane_is_actually_short_jobs(self):
+        # A sanity floor on the whole policy: if the fast lane ever grows a job
+        # budgeted in hours, the split has stopped meaning anything.
+        for job in self._default_lane_jobs():
+            assert job.max_runtime <= 45 * 60, f"{job.id} is not a short job"

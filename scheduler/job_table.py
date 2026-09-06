@@ -96,8 +96,28 @@ JOBS: tuple[Job, ...] = (
     # per-event endpoint - so it makes roughly the same number of requests but
     # keeps every statistic in the response instead of only corner_kicks. The
     # budget is raised because it writes two tables over up to 250 matches.
+    # BULK, not default - it was on the fast lane and starving it.
+    #
+    # This job makes roughly 350 per-match provider calls: match statistics over
+    # up to 250 fixtures, then corners over up to 100. Both are count-bounded,
+    # and a count does not bound TIME when each unit is a network call - measured
+    # 2026-09-06, it ran 247 minutes against its 40-minute budget, and while it
+    # held the default lane generate_predictions did not run ONCE in ten hours.
+    # 32 executions were skipped that day with "maximum number of running
+    # instances reached".
+    #
+    # That is precisely the lane policy this file already states at the top:
+    # long, network-bound, low-frequency work belongs on `bulk`, leaving the
+    # short high-frequency jobs a lane of their own. tier1_fixtures every 15
+    # minutes, generate_predictions every 30 and update_results every 30 cannot
+    # share a lane with something that runs for four hours.
+    #
+    # The budget stays 40 minutes deliberately. On the bulk lane an overrun no
+    # longer blocks the site's freshness, so the supervisor killing it remains
+    # the right response to a genuinely stuck run rather than a daily event.
     Job("ingest_corners", jobs.job_ingest_corners,
-        IntervalTrigger(minutes=45), max_runtime=40 * MINUTE, expected_interval=45 * MINUTE),
+        IntervalTrigger(minutes=45), max_runtime=40 * MINUTE, expected_interval=45 * MINUTE,
+        lane=BULK_LANE),
     # Was measured at 5.5 minutes over 418 fixtures. It grew with the window,
     # not with the budget: at 799 fixtures and ~4.2s each it needed ~55 minutes,
     # so it was killed at 45 on three consecutive runs, each time leaving an
