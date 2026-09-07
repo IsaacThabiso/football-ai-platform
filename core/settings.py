@@ -6,12 +6,63 @@ from pathlib import Path
 
 import truststore
 
+def _drop_unwritable_sslkeylogfile() -> str | None:
+    """Remove SSLKEYLOGFILE if it names something this process cannot write.
+
+    urllib3 reads that variable at import time and assigns it to
+    SSLContext.keylog_filename, which OPENS the path. If the open fails the
+    exception escapes through `import requests`, so the process dies before any
+    of its own code runs.
+
+    That is not hypothetical here. Avast injects the variable into every process
+    it monitors, pointing at one of its own filter-driver handles - a different
+    one per process - and then denies access to it:
+
+        SSLKEYLOGFILE=\\\\.\\aswMonFltProxy\\3f9c6cbf13fe608f
+        PermissionError: [Errno 13] Permission denied
+
+    The scheduler crash-looped on that for hours: started, died in 30 seconds
+    during `import ingestion.providers`, waited 300s, repeated. The website was
+    unaffected only because it happened to have started before the variable was
+    injected, which made it look like a scheduler bug rather than an
+    environmental one.
+
+    Dropping it is safe. SSLKEYLOGFILE exists to dump TLS session keys for
+    packet-capture debugging - nothing in this platform reads it, and no
+    deployment of it should be writing one. A debugging aid must never be able
+    to take down a long-running service, least of all one nobody here set.
+    """
+    path = os.environ.get("SSLKEYLOGFILE")
+    if not path:
+        return None
+    try:
+        # The same operation urllib3 will perform, done where we can catch it.
+        with open(path, "a"):
+            pass
+    except OSError:
+        os.environ.pop("SSLKEYLOGFILE", None)
+        return path
+    return None
+
+
+_dropped_keylog = _drop_unwritable_sslkeylogfile()
+
 # Windows Python's bundled cert store frequently can't verify chains that go
 # through a corporate/local proxy or a custom root CA - this makes `requests`
 # use the OS-native (Windows) certificate store instead. Must run before any
 # HTTPS request is made anywhere in the app, so it lives here since core.settings
 # is imported by virtually every other module.
+#
+# Runs AFTER the check above, because inject_into_ssl imports requests, which is
+# where the unwritable keylog path would otherwise raise.
 truststore.inject_into_ssl()
+
+if _dropped_keylog:
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "ignored SSLKEYLOGFILE=%s - not writable by this process, and urllib3 "
+        "would have raised on it during `import requests`", _dropped_keylog)
 
 from dotenv import load_dotenv
 
