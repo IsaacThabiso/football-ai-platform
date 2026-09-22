@@ -147,6 +147,18 @@ JOBS: tuple[Job, ...] = (
         CronTrigger(day_of_week="sun", hour=2), max_runtime=15 * MINUTE, expected_interval=7 * DAY),
     Job("audit_models", jobs.job_audit_models,
         CronTrigger(hour=7, minute=15), max_runtime=30 * MINUTE, expected_interval=DAY),
+    # After audit_models, not because it depends on it - because both are the
+    # daily "is anything left unattended" cluster. Exists because a retrain
+    # updating 25 of 30 .joblib files sat uncommitted for days with nothing
+    # between "training finished" and "someone notices git status" - see the
+    # job's own docstring for what that cost. catch_up=True deliberately: a
+    # missed day is exactly the failure this exists to stop, so running it
+    # late is the right behaviour, not a wasted one (contrast retrain_models
+    # below, where a missed run is worthless and catch_up is False).
+    #
+    # Local commit only, never a push - see the job.
+    Job("commit_models", jobs.job_commit_retrained_models,
+        CronTrigger(hour=7, minute=40), max_runtime=10 * MINUTE, expected_interval=DAY),
     Job("self_check", jobs.job_self_check,
         IntervalTrigger(hours=6), max_runtime=15 * MINUTE, expected_interval=6 * HOUR),
     # Spawns a detached process and returns immediately, so its own budget is

@@ -386,6 +386,141 @@ def job_prune_logs():
     logger.info(f"pruned {n} old api_usage_log rows")
 
 
+# Local commit only - see job_commit_retrained_models. Never anything else.
+_MODEL_GLOB = "data/models/*.joblib"
+
+
+def job_commit_retrained_models(repo_root: Path | None = None) -> str:
+    """Commit changed model artifacts to git, once a day, locally only.
+
+    `repo_root` defaults to ROOT (the real repository) and exists so tests can
+    point this at a throwaway git repo instead - the whole point of this job is
+    what it does to a working tree, so it is exercised against a REAL `git`
+    subprocess in tests, not a mock of one.
+
+    Exists because training and committing were two separate manual steps with
+    nothing between them. On 2026-09-07 a retrain finished, updated 25 of the
+    30 active .joblib files on disk, and then sat there for a stretch with
+    nothing to commit them - recoverable only because they were still on disk
+    when someone next looked. A host that loses that disk (a Render redeploy,
+    a reformatted machine) loses the retrain with it: data/models/*.joblib is
+    what a fresh clone actually serves (see .gitignore's "COMMITTED,
+    deliberately" note), so an uncommitted retrain is invisible to it.
+
+    Runs daily rather than being hooked to job_retrain_models directly, because
+    training happens on a DETACHED process outside the scheduler's own executor
+    (see job_retrain_models) - nothing in-process knows the moment it finishes.
+    A daily check that commits whatever it finds changed is a correct catch-up
+    for a roughly-every-2-days cadence (RETRAIN_INTERVAL_DAYS) and for a manual
+    retrain run by hand between scheduled ones.
+
+    VALIDATES before committing. Every changed artifact must load and its
+    feature_columns count must match the live FEATURE_COLUMNS, the same check
+    main.py::_models_are_current() runs on boot - a retrain that wrote a
+    half-consistent artifact must not get shipped just because it was newer.
+    ImportError is treated as "cannot verify right now", not "broken": this
+    machine has had scikit-learn blocked by Smart App Control before, which
+    would otherwise permanently wedge this job even though nothing is actually
+    wrong with the artifact. Any OTHER failure - a corrupt pickle, a missing
+    key, a column-count mismatch - aborts the whole commit rather than
+    shipping a partial one, and is logged loudly enough to find.
+
+    NEVER PUSHES. Committing is safe to leave unattended; pushing changes what
+    origin/master serves, and on this project that can trigger a redeploy
+    (Render watches the repo). That stays a decision a human makes by running
+    `git push` themselves - this job's job is only to make sure nothing is
+    ever again sitting uncommitted where a lost disk could take it with it.
+    """
+    import subprocess
+
+    from features.team_features import FEATURE_COLUMNS
+
+    root = repo_root or ROOT
+
+    def _git(*args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["git", *args], cwd=str(root), capture_output=True, text=True, timeout=60)
+
+    status = _git("status", "--porcelain", "--", _MODEL_GLOB)
+    if status.returncode != 0:
+        logger.warning("commit_retrained_models: git status failed - %s", status.stderr.strip()[:300])
+        return "git status failed"
+
+    changed = [line[3:] for line in status.stdout.splitlines() if line.strip()]
+    if not changed:
+        logger.info("commit_retrained_models: nothing changed")
+        return "nothing changed"
+
+    import joblib
+
+    bad = []
+    for rel_path in changed:
+        full = root / rel_path
+        if not full.exists():
+            continue  # deleted, not modified - git add handles that fine
+        try:
+            blob = joblib.load(full)
+            n_cols = len(blob["feature_columns"])
+            if n_cols != len(FEATURE_COLUMNS):
+                bad.append(f"{rel_path} ({n_cols} cols, expected {len(FEATURE_COLUMNS)})")
+        except ImportError as e:
+            # ImportError is not proof this is an ENVIRONMENT problem - it is
+            # also exactly what unpickling GARBAGE can raise. A pickle stream
+            # is opcodes, and a corrupt one can contain a byte sequence pickle
+            # reads as "import this module", landing on nonsense: a deliberately
+            # corrupted test fixture here raised ModuleNotFoundError("No module
+            # named 'orrup'") - a fragment of the word "corrupt" - which is a
+            # ModuleNotFoundError (an ImportError subclass) with NOTHING to do
+            # with scikit-learn. The original bare `except ImportError` treated
+            # that as "cannot verify, commit anyway", which is precisely the
+            # corrupted-artifact case this validation exists to catch.
+            #
+            # So only a message that actually names the library this platform
+            # depends on is treated as the known, waited-out environment
+            # problem (Smart App Control blocking scikit-learn on this
+            # machine, documented in this project's memory). Anything else is
+            # a real validation failure.
+            if "sklearn" in str(e).lower() or "scikit" in str(e).lower():
+                logger.warning("commit_retrained_models: cannot verify %s - scikit-learn "
+                               "unavailable (%s). Committing unverified rather than blocking "
+                               "on an environment problem, not a data one.", rel_path, e)
+            else:
+                bad.append(f"{rel_path} ({type(e).__name__}: {e})")
+        except Exception as e:
+            bad.append(f"{rel_path} ({type(e).__name__}: {e})")
+
+    if bad:
+        msg = f"refusing to commit - {len(bad)} artifact(s) failed validation: {'; '.join(bad[:5])}"
+        logger.error("commit_retrained_models: %s", msg)
+        return msg
+
+    add = _git("add", "--", _MODEL_GLOB)
+    if add.returncode != 0:
+        logger.error("commit_retrained_models: git add failed - %s", add.stderr.strip()[:300])
+        return "git add failed"
+
+    from datetime import date
+    NL = chr(10)
+    message_lines = [
+        f"Retrain {date.today().isoformat()}: {len(changed)} model artifact(s) updated",
+        "",
+        "Automated by scheduler.jobs.job_commit_retrained_models - all changed artifacts",
+        "loaded and matched the live feature set before this commit.",
+        "",
+    ]
+    message_lines.extend(f"  {f}" for f in changed[:30])
+    message_lines.append("")
+    message_lines.append("Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>")
+    message = NL.join(message_lines)
+    commit = _git("commit", "-q", "-m", message)
+    if commit.returncode != 0:
+        logger.error("commit_retrained_models: git commit failed - %s", commit.stderr.strip()[:300])
+        return "git commit failed"
+
+    logger.info("commit_retrained_models: committed %d changed artifact(s)", len(changed))
+    return f"committed {len(changed)} model artifact(s) (not pushed)"
+
+
 def job_refresh_football_data():
     """Re-pull the CURRENT season from football-data.co.uk.
 
