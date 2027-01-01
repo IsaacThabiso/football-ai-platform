@@ -70,4 +70,16 @@ def create_app() -> Flask:
     readiness.run_in_background("features_cache", warm_features)
     readiness.run_in_background("leagues_cache", warm_leagues)
 
+
+    import os, threading
+    from flask import request, abort
+
+    @app.route('/cron/predict')
+    def cron_predict():
+        token = request.args.get('token') or request.headers.get('X-Cron-Token')
+        if not token or token != os.environ.get('CRON_SECRET', '7c7e5f01ef5444c2905037df90bdd498'):
+            abort(403)
+        from scheduler import jobs
+        threading.Thread(target=jobs.job_generate_predictions, daemon=True).start()
+        return 'started', 202
     return app
