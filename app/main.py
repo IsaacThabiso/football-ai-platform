@@ -1,112 +1,73 @@
-﻿from flask import Flask, request, jsonify, render_template
-from app.database import init_db, get_connection
-from app.services.data_processor import DataProcessor
-from app.services.feature_engineering import FeatureEngineer
-from app.services.model_trainer import trainer
-from app.config import get_settings
-from app.cache import cache
-from app.services.data_ingestion import football_data_service, set_token
-import logging
+"""Flask app factory. Every route here is read-only against predictions/
+player_goal_predictions/standings_mismatches - only scheduler jobs write to
+those tables (see CLAUDE.md)."""
 
-settings = get_settings()
-set_token(settings.football_data_api_token)
-logging.basicConfig(level=logging.INFO)
+from flask import Flask
 
-app = Flask(__name__)
+import core.settings  # noqa: F401 - triggers truststore.inject_into_ssl() early
+from core.db import init_db
 
-def simple_explain(prediction, probability, confidence):
-    if prediction == 'over_2.5':
-        return f"High chance of over 2.5 goals (confidence: {confidence:.0%})."
-    else:
-        return f"Likely under 2.5 goals (confidence: {confidence:.0%})."
 
-@app.route('/')
-def root():
-    return {"message": "Football AI Platform", "version": "0.1.0"}
-
-@app.route('/api/v1/health')
-def health():
-    return {"status": "healthy", "model_loaded": trainer.model is not None}
-
-@app.route('/api/v1/ingest', methods=['POST'])
-def ingest():
-    comp = request.args.get('competition_id', 'PL')
-    dp = DataProcessor()
-    ids = dp.ingest_upcoming_matches(comp)
-    return jsonify({"message": f"Ingested {len(ids)} upcoming matches", "match_ids": ids})
-
-@app.route('/api/v1/ingest_history', methods=['POST'])
-def ingest_history():
-    comp = request.args.get('competition_id', 'PL')
-    days = int(request.args.get('days', 30))
-    dp = DataProcessor()
-    ids = dp.ingest_historical_matches(comp, days)
-    return jsonify({"message": f"Ingested {len(ids)} historical matches", "match_ids": ids})
-
-@app.route('/api/v1/matches')
-def get_matches():
-    conn = get_connection()
-    rows = conn.execute('SELECT * FROM matches ORDER BY match_date ASC LIMIT 20').fetchall()
-    conn.close()
-    return jsonify([dict(r) for r in rows])
-
-@app.route('/api/v1/predict', methods=['POST'])
-def predict():
-    data = request.get_json()
-    match_id = data.get('match_id')
-    conn = get_connection()
-    match = conn.execute('SELECT * FROM matches WHERE id=?', (match_id,)).fetchone()
-    if not match:
-        conn.close()
-        return jsonify({"error": "Match not found"}), 404
-    fe = FeatureEngineer()
-    features = fe.build_match_features(match)
-    result = trainer.predict(features)
-    if not result:
-        conn.close()
-        return jsonify({"error": "Prediction failed"}), 500
-    home_row = conn.execute('SELECT name FROM teams WHERE id=?', (match['home_team_id'],)).fetchone()
-    away_row = conn.execute('SELECT name FROM teams WHERE id=?', (match['away_team_id'],)).fetchone()
-    home_name = home_row['name'] if home_row else 'Home'
-    away_name = away_row['name'] if away_row else 'Away'
-    conn.close()
-    explanation = simple_explain(result['prediction'], result['predicted_probability'], result['confidence_score'])
-    return jsonify({
-        "match_id": match['id'],
-        "home_team": home_name,
-        "away_team": away_name,
-        "prediction": result['prediction'],
-        "probability": result['predicted_probability'],
-        "confidence": result['confidence_score'],
-        "explanation": explanation
-    })
-
-@app.route('/dashboard')
-def dashboard():
-    conn = get_connection()
-    matches = conn.execute(
-        "SELECT m.*, h.name as home_name, a.name as away_name FROM matches m JOIN teams h ON m.home_team_id=h.id JOIN teams a ON m.away_team_id=a.id WHERE m.status='TIMED' ORDER BY m.match_date"
-    ).fetchall()
-    conn.close()
-    predictions = []
-    fe = FeatureEngineer()
-    for m in matches:
-        features = fe.build_match_features(m)
-        res = trainer.predict(features)
-        if res:
-            explanation = simple_explain(res['prediction'], res['predicted_probability'], res['confidence_score'])
-            predictions.append({
-                'match_date': m['match_date'],
-                'home_name': m['home_name'],
-                'away_name': m['away_name'],
-                'prediction': res['prediction'],
-                'probability': res['predicted_probability'],
-                'confidence': res['confidence_score'],
-                'explanation': explanation
-            })
-    return render_template('dashboard.html', predictions=predictions)
-
-if __name__ == '__main__':
+def create_app() -> Flask:
+    app = Flask(__name__)
     init_db()
-    trainer.load_model()
-    app.run(host='127.0.0.1', port=8000, debug=True)
+
+    # Registers every provider adapter with core.orchestrator. Without it
+    # `_clients` is empty in this process and orchestrator.call() returns
+    # `no_provider_available` for everything - which is exactly what /star-
+    # predictions was showing under "AI analysis unavailable", with four
+    # perfectly good LLM providers configured. The scheduler imports this
+    # transitively through the ingestion pipelines, so the failure appeared only
+    # on the web tier, where nothing else calls a provider.
+    import ingestion.providers  # noqa: F401
+
+    from app.routes.accuracy import bp as accuracy_bp
+    from app.routes.admin import bp as admin_bp
+    from app.routes.api import bp as api_bp
+    from app.routes.dashboard import bp as dashboard_bp
+    from app.routes.features import bp as features_bp
+    from app.routes.goalscorers import bp as goalscorers_bp
+    from app.routes.leagues import bp as leagues_bp
+    from app.routes.mismatches import bp as mismatches_bp
+    from app.routes.odds import bp as odds_bp
+    from app.routes.star_predictions import bp as star_predictions_bp
+    from app.routes.value_bets import bp as value_bets_bp
+
+    app.register_blueprint(dashboard_bp)
+    app.register_blueprint(odds_bp)
+    app.register_blueprint(value_bets_bp)
+    app.register_blueprint(goalscorers_bp)
+    app.register_blueprint(mismatches_bp)
+    app.register_blueprint(leagues_bp)
+    app.register_blueprint(features_bp)
+    app.register_blueprint(accuracy_bp)
+    app.register_blueprint(admin_bp)
+    app.register_blueprint(star_predictions_bp)
+    app.register_blueprint(api_bp)
+
+    from app.routes.next_goal import bp as next_goal_bp
+    app.register_blueprint(next_goal_bp)
+
+    @app.get("/next-goal")
+    def next_goal_board():
+        from flask import render_template
+        return render_template("next_goal.html")
+
+    # Warm the two expensive caches off the request path, and hold READINESS
+    # until they finish - /features costs ~53 seconds cold and /leagues ~16, and
+    # a load balancer that routes to this process before then gets a 70-second
+    # first response.
+    #
+    # Not liveness. /api/v1/health stays true from the moment the process can
+    # reach its database; gating that on a two-minute warm-up would read as two
+    # minutes of failure and an orchestrator would restart the process, which
+    # restarts the warm-up, forever. /api/v1/ready is the one that waits.
+    from app import readiness
+    from app.routes.features import warm_cache as warm_features
+    from app.routes.leagues import warm_cache as warm_leagues
+
+    readiness.reset()
+    readiness.run_in_background("features_cache", warm_features)
+    readiness.run_in_background("leagues_cache", warm_leagues)
+
+    return app

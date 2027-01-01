@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Next to Score - Football AI</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>
+    :root { --bg:#0f1216; --card:#161b22; --edge:#25303a; --fg:#e6edf3; --mut:#8b949e;
+            --home:#3fb950; --away:#f85149; --none:#a371f7; --agent:#d29922; }
+    * { box-sizing:border-box; }
+    body { margin:0; font:14px/1.45 -apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--fg); }
+    nav { padding:12px 20px; border-bottom:1px solid var(--edge); display:flex; gap:16px; align-items:center; }
+    nav a { color:var(--fg); text-decoration:none; opacity:.8; }
+    nav a.active { opacity:1; font-weight:600; }
+    .wrap { max-width:1200px; margin:0 auto; padding:24px 20px 60px; }
+    h1 { font-size:22px; margin:0 0 6px; }
+    .tabs { display:flex; gap:10px; margin-bottom:20px; border-bottom:1px solid var(--edge); padding-bottom:10px; }
+    .tab { padding:8px 16px; cursor:pointer; border-radius:6px; border:1px solid transparent; font-weight:600; color:var(--mut); }
+    .tab.active { background:var(--card); color:var(--fg); border-color:var(--edge); }
+    .stats { display:flex; gap:24px; padding:14px 18px; background:var(--card); border:1px solid var(--edge); border-radius:8px; margin-bottom:20px; }
+    .stat .k { font-size:24px; font-weight:600; }
+    .stat .l { font-size:12px; color:var(--mut); }
+    .board { display:grid; grid-template-columns:repeat(auto-fill,minmax(320px,1fr)); gap:12px; }
+    .card { background:var(--card); border:1px solid var(--edge); border-radius:8px; padding:14px; }
+    .card .top { display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; }
+    .minute { font-size:12px; color:var(--mut); }
+    .score { font-size:16px; font-weight:600; font-variant-numeric:tabular-nums; }
+    .call { display:inline-block; padding:4px 10px; border-radius:6px; font-size:12px; font-weight:600; text-transform:uppercase; letter-spacing:.05em; }
+    .call.home { background:rgba(63,185,80,.15); color:var(--home); }
+    .call.away { background:rgba(248,81,73,.15); color:var(--away); }
+    .call.nobody { background:rgba(163,113,247,.15); color:var(--none); }
+    .bars { display:flex; height:6px; border-radius:3px; overflow:hidden; margin:10px 0 8px; }
+    .bars .h { background:var(--home); } .bars .a { background:var(--away); } .bars .n { background:var(--none); }
+    .ev { font-size:12px; color:var(--mut); }
+    .ev span { margin-right:12px; }
+    .agent-box { margin-top:12px; padding:10px; background:rgba(210,153,34,.1); border:1px solid rgba(210,153,34,.3); border-radius:6px; font-size:12px; }
+    .agent-title { color:var(--agent); font-weight:600; margin-bottom:4px; display:flex; align-items:center; gap:4px; }
+    .empty { padding:30px; text-align:center; color:var(--mut); background:var(--card); border:1px dashed var(--edge); border-radius:8px; }
+    table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--edge); border-radius:8px; overflow:hidden; }
+    th, td { text-align:left; padding:9px 12px; font-size:13px; border-bottom:1px solid var(--edge); }
+    th { background:#11161c; color:var(--mut); font-weight:600; font-size:12px; text-transform:uppercase; }
+    tr:last-child td { border-bottom:none; }
+    .hit { color:var(--home); font-weight:600; } .miss { color:var(--away); font-weight:600; } .pending { color:var(--mut); }
+    .hide { display:none; }
+  </style>
+</head>
+<body>
+  <nav>
+    <a href="/dashboard">Football AI</a><a href="/dashboard">Dashboard</a>
+    <a href="/next-goal" class="active">Next to Score</a>
+    <a href="/goalscorers">Goalscorers</a><a href="/mismatches">Mismatches</a>
+  </nav>
+  <div class="wrap">
+    <h1>Next to Score</h1>
+    <div style="font-size:12px; color:var(--mut); margin-bottom:14px;" id="stamp">loading...</div>
+    <div class="tabs">
+      <div class="tab active" onclick="switchTab('live')">Live Matches</div>
+      <div class="tab" onclick="switchTab('upcoming')">Upcoming Matches</div>
+      <div class="tab" onclick="switchTab('calls')">Call History</div>
+    </div>
+    <div id="tab-live">
+      <div class="stats">
+        <div class="stat"><div class="k" id="s-live">-</div><div class="l">Live matches</div></div>
+        <div class="stat"><div class="k" id="s-graded">-</div><div class="l">Graded calls</div></div>
+        <div class="stat"><div class="k" id="s-rate">-</div><div class="l">Hit rate</div></div>
+      </div>
+      <div id="board-live" class="board"></div>
+    </div>
+    <div id="tab-upcoming" class="hide"><div id="board-upcoming" class="board"></div></div>
+    <div id="tab-calls" class="hide"><div id="calls-table"></div></div>
+  </div>
+<script>
+const fmtPct = v => v == null ? '-' : (v * 100).toFixed(1) + '%';
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function switchTab(id) {
+  document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+  document.querySelectorAll('.wrap > div').forEach(d => d.classList.add('hide'));
+  event.target.classList.add('active');
+  document.getElementById('tab-' + id).classList.remove('hide');
+}
+async function refresh() {
+  try {
+    const [live, upcoming, calls] = await Promise.all([
+      fetch('/api/next-goal/', {cache:'no-store'}).then(r => r.json()),
+      fetch('/api/next-goal/upcoming/', {cache:'no-store'}).then(r => r.json()),
+      fetch('/api/next-goal/calls/?limit=50', {cache:'no-store'}).then(r => r.json())
+    ]);
+    document.getElementById('stamp').textContent = 'updated ' + new Date().toLocaleTimeString();
+    document.getElementById('s-live').textContent = live.count ?? 0;
+    document.getElementById('s-graded').textContent = calls.graded ?? 0;
+    document.getElementById('s-rate').textContent = fmtPct(calls.hit_rate);
+    
+    const bl = document.getElementById('board-live');
+    bl.innerHTML = (!live.matches || !live.matches.length) ? '<div class="empty">No matches in play right now.</div>' : live.matches.map(m => {
+      const p = m.probs || {};
+      return `<div class="card">
+        <div class="top"><span class="minute">${esc(m.minute)}' | ${esc(m.score)}</span><span class="call ${esc(m.call)}">${esc(m.call)}</span></div>
+        <div class="bars"><div class="h" style="width:${(p.home*100).toFixed(1)}%"></div><div class="a" style="width:${(p.away*100).toFixed(1)}%"></div><div class="n" style="width:${(p.nobody*100).toFixed(1)}%"></div></div>
+        <div class="ev"><span>H ${(p.home*100).toFixed(0)}%</span><span>A ${(p.away*100).toFixed(0)}%</span><span>N ${(p.nobody*100).toFixed(0)}%</span></div>
+        <div class="ev" style="margin-top:8px"><span>SOT ${esc(m.evidence?.shots_on_target)}</span><span>xG ${esc(m.evidence?.xg)}</span><span>mom ${esc(m.evidence?.momentum)}</span></div>
+      </div>`;
+    }).join('');
+    
+    const bu = document.getElementById('board-upcoming');
+    bu.innerHTML = (!upcoming.matches || !upcoming.matches.length) ? '<div class="empty">No upcoming matches found for the next 7 days.</div>' : upcoming.matches.map(m => {
+      const p = m.probs || {};
+      return `<div class="card">
+        <div class="top"><span class="score">${esc(m.fixture)}</span><span class="call ${esc(m.call)}">${esc(m.call)}</span></div>
+        <div class="ev" style="margin-bottom:10px">${esc(m.date.substring(0,16))}</div>
+        <div class="bars"><div class="h" style="width:${(p.home*100).toFixed(1)}%"></div><div class="a" style="width:${(p.away*100).toFixed(1)}%"></div><div class="n" style="width:${(p.nobody*100).toFixed(1)}%"></div></div>
+        <div class="ev"><span>H ${(p.home*100).toFixed(0)}%</span><span>A ${(p.away*100).toFixed(0)}%</span><span>N ${(p.nobody*100).toFixed(0)}%</span></div>
+        <div class="agent-box">
+          <div class="agent-title">🤖 AI Agent predicts: ${esc(m.agent_call).toUpperCase()}</div>
+          <div style="color:var(--fg)">${esc(m.agent_reasoning)}</div>
+        </div>
+      </div>`;
+    }).join('');
+    
+    const c = document.getElementById('calls-table');
+    c.innerHTML = (!calls.calls || !calls.calls.length) ? '<div class="empty">No calls recorded yet.</div>' : '<table><thead><tr><th>When</th><th>Match</th><th>Min</th><th>Model Call</th><th>Agent Call</th><th>Agent Reasoning</th><th>Result</th></tr></thead><tbody>' +
+      calls.calls.map(r => `<tr>
+        <td>${esc((r.created_at || '').replace('T',' ').slice(0,16))}</td>
+        <td>#${esc(r.event_id)}</td>
+        <td>${r.is_prematch ? 'Pre' : esc(r.minute) + "'"}</td>
+        <td><span class="call ${esc(r.call)}">${esc(r.call)}</span></td>
+        <td>${r.agent_call ? `<span class="call ${esc(r.agent_call)}">${esc(r.agent_call)}</span>` : '-'}</td>
+        <td style="font-size:11px; color:var(--mut); max-width:200px;">${esc(r.agent_reasoning || '-')}</td>
+        <td class="${esc(r.settled)}">${esc(r.settled)}</td>
+      </tr>`).join('') + '</tbody></table>';
+  } catch (e) { document.getElementById('stamp').textContent = 'error: ' + e; }
+}
+refresh(); setInterval(refresh, 30000);
+</script>
+</body></html>

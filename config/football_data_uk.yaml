@@ -1,0 +1,116 @@
+# football-data.co.uk division map.
+#
+# The site publishes one CSV per (season, division) at
+#   https://www.football-data.co.uk/mmz4281/{season}/{division}.csv
+# with season as a 4-digit start/end pair ("2526" = 2025/26). Files exist back
+# to 9394 for the English divisions and progressively later for the others.
+#
+# Measured live 2026-08-01 against the 2025/26 files: every division below
+# carries HC/AC (corners) except EC, every one carries HY/AY/HR/AR (cards) and
+# B365 closing odds, and `Referee` is populated ONLY for the English and
+# Scottish divisions. That is why the referee feature can't be treated as
+# universally available - see stats_available in each entry.
+#
+# `country` and `league` are fed to ingestion.common.resolve_league, which
+# treats country as a veto for domestic competitions - so these must match the
+# canonical registry spelling, not football-data.co.uk's own naming.
+
+# `key` is the EXACT leagues.normalized_key to write into - never a name for
+# ingestion.common.resolve_league to guess from. That function's containment rule
+# is wrong for this source and was measured doing real damage on a dry run:
+# "Bundesliga" resolved to `germany|bundesliga 2`, and England's and Scotland's
+# "Championship" both resolved to the same league row, which would have merged
+# two countries' second tiers into one. Every key below was verified against the
+# live registry by inspecting the clubs actually playing in that league.
+#
+# A key that does not exist yet is created with the country/tier given here.
+divisions:
+  E0:  {key: "england|premier league",       country: England,     league: "Premier League",     tier: 1, stats: [corners, cards, shots, fouls, referee]}
+  E1:  {key: "unknown|championship",         country: England,     league: "Championship",       tier: 2, stats: [corners, cards, shots, fouls, referee]}
+  E2:  {key: "england|league one",           country: England,     league: "League One",         tier: 3, stats: [corners, cards, shots, fouls, referee]}
+  E3:  {key: "england|league two",           country: England,     league: "League Two",         tier: 4, stats: [corners, cards, shots, fouls, referee]}
+  EC:  {key: "england|national league",      country: England,     league: "National League",    tier: 5, stats: [cards, referee]}
+  SC0: {key: "scotland|scottish premiership", country: Scotland,   league: "Scottish Premiership", tier: 1, stats: [corners, cards, shots, fouls, referee]}
+  SC1: {key: "scotland|championship",        country: Scotland,    league: "Championship",       tier: 2, stats: [corners, cards, shots, fouls, referee]}
+  SC2: {key: "scotland|league one",          country: Scotland,    league: "League One",         tier: 3, stats: [corners, cards, shots, fouls, referee]}
+  SC3: {key: "scotland|league two",          country: Scotland,    league: "League Two",         tier: 4, stats: [corners, cards, shots, fouls, referee]}
+  D1:  {key: "unknown|bundesliga",           country: Germany,     league: "Bundesliga",         tier: 1, stats: [corners, cards, shots, fouls]}
+  D2:  {key: "germany|bundesliga 2",         country: Germany,     league: "Bundesliga 2",       tier: 2, stats: [corners, cards, shots, fouls]}
+  I1:  {key: "unknown|serie a",              country: Italy,       league: "Serie A",            tier: 1, stats: [corners, cards, shots, fouls]}
+  I2:  {key: "italy|serie b",                country: Italy,       league: "Serie B",            tier: 2, stats: [corners, cards, shots, fouls]}
+  SP1: {key: "spain|la liga",                country: Spain,       league: "La Liga",            tier: 1, stats: [corners, cards, shots, fouls]}
+  SP2: {key: "spain|laliga 2",               country: Spain,       league: "LaLiga 2",           tier: 2, stats: [corners, cards, shots, fouls]}
+  F1:  {key: "france|ligue 1",               country: France,      league: "Ligue 1",            tier: 1, stats: [corners, cards, shots, fouls]}
+  F2:  {key: "unknown|france ligue 2",       country: France,      league: "Ligue 2",            tier: 2, stats: [corners, cards, shots, fouls]}
+  N1:  {key: "unknown|eredivisie",           country: Netherlands, league: "Eredivisie",         tier: 1, stats: [corners, cards, shots, fouls]}
+  B1:  {key: "belgium|jupiler pro league",   country: Belgium,     league: "Jupiler Pro League", tier: 1, stats: [corners, cards, shots, fouls]}
+  P1:  {key: "unknown|primeira liga",        country: Portugal,    league: "Primeira Liga",      tier: 1, stats: [corners, cards, shots, fouls]}
+  T1:  {key: "turkey|trendyol super lig",    country: Turkey,      league: "Super Lig",          tier: 1, stats: [corners, cards, shots, fouls]}
+  G1:  {key: "greece|stoiximan super league", country: Greece,     league: "Super League",       tier: 1, stats: [corners, cards, shots, fouls]}
+
+# Club-form tokens carrying no identifying information. Stripped from BOTH the
+# football-data.co.uk name and the registry name before comparison, so
+# "1. FC Köln" and "FC Koln" reduce to the same distinctive token ("koln").
+# Without this the two sides never line up: the registry stores full official
+# names, football-data.co.uk stores broadcast short forms.
+# NOT in this list, deliberately: "club". It looks like a club-form word, but in
+# "Club Brugge" it is the entire thing distinguishing that club from Cercle
+# Brugge, and stripping it made "Club Brugge" resolve to Cercle Brugge on a live
+# run.
+noise_tokens: [fc, afc, cf, ac, as, ss, us, sv, sc, tsg, vfb, vfl, bsc, rb, rc,
+               sd, cd, ud, ca, sp, cp, fk, nk, hk, ik, if, bk, gd, cs, ogc, rcd,
+               calcio, spa, srl, de, del, di, du, of, the, and]
+
+# Token rewrites for football-data.co.uk's own abbreviation conventions. Applied
+# after normalization, before matching. Only irregular forms belong here - the
+# matcher already handles prefixes ("Peterboro" -> "Peterborough", "Ath" ->
+# "Atletico") and distinctive-substring hits ("Dortmund" -> "Borussia Dortmund")
+# on its own.
+#
+# Deliberately NOT here: "ath" -> "athletic". Prefix matching already reaches
+# both "Athletic" and "Atletico" from "Ath", but rewriting it to "athletic"
+# makes "Ath Madrid" score identically against Atletico and Real Madrid, and the
+# uniqueness rule then rejects a match that would otherwise be correct.
+token_aliases:
+  utd: united
+  rvs: rovers
+  weds: wednesday
+  wed: wednesday
+  nott: nottingham
+  boro: borough
+  gladbach: monchengladbach
+  munich: munchen
+  espanol: espanyol
+  wolves: wolverhampton
+  # "Sp" is football-data.co.uk's prefix for Sporting sides (Sp Lisbon, Sp Gijon).
+  # It also appears in noise_tokens; aliases are applied first, so this wins.
+  sp: sporting
+
+# Whole-name overrides for clubs the matcher cannot reach from tokens alone,
+# because the two sources share no distinctive token. Keys are normalized
+# football-data.co.uk names; values are the exact registry `teams.name`.
+# Deliberately short - every entry here is a match the algorithm got wrong or
+# could not make, recorded after reviewing its dry-run output.
+name_overrides:
+  "qpr": "Queens Park Rangers"
+  "west brom": "West Bromwich Albion"
+  "sheffield weds": "Sheffield Wednesday"
+  "man united": "Manchester United"
+  "man city": "Manchester City"
+  # "Ath" prefixes Athletic AND Atletico in this source, but only "Athletic"
+  # shares a prefix with it - "Atletico" is a-t-l. So Ath Bilbao resolves on its
+  # own and Ath Madrid cannot.
+  "ath madrid": "Club Atlético de Madrid"
+  "ath bilbao": "Athletic Club"
+  # Two different clubs share the city name; the matcher correctly refuses to
+  # guess, so the answer has to be stated.
+  "dundee": "Dundee FC"
+  # Distinct transliterations - no shared prefix or substring to match on.
+  "olympiakos": "Olympiacos FC"
+  "levadeiakos": "APO Levadiakos"
+  "buyuksehyr": "Başakşehir FK"
+  "guimaraes": "Vitória SC"
+  # "Sporting Clube de Portugal" and "Sporting Clube de Braga" tie on the
+  # shared "Sporting" once the city name fails to match.
+  "sp lisbon": "Sporting Clube de Portugal"
+  "sp braga": "Sporting Clube de Braga"

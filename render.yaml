@@ -1,0 +1,188 @@
+# Render Blueprint. With this in the repo root, Render configures the service,
+# the disk, the health check and the environment from here instead of from the
+# dashboard form - which removes the settings that are easy to get wrong and
+# expensive to get wrong quietly.
+#
+# Render reads it via "New > Blueprint", not "New > Web Service".
+
+services:
+  - type: web
+    name: football-ai-platform
+    runtime: python
+    region: oregon
+    branch: master
+
+    buildCommand: pip install -r requirements.txt
+
+    # NOT a uvicorn line. This is Flask (WSGI) served by waitress, and main.py
+    # is a supervisor that starts the web tier AND the 29-job scheduler. A bare
+    # `uvicorn app:app` would fail - there is no ASGI app and no app.py.
+    startCommand: python main.py
+
+    # FREE, with both eyes open. Render's free web services cannot attach a
+    # persistent disk - their documentation is explicit - so this trades away
+    # durable storage and nothing else. What that actually costs, measured on
+    # this deployment rather than assumed:
+    #
+    #   * The database lives on the container's own filesystem and dies with
+    #     the container. Every deploy, restart and spin-up starts again from
+    #     data/seed/football-seed.db. That is not a hypothetical: the seed
+    #     restore fired on the last deploy and took the match count from 24,970
+    #     straight to the seed's 37,341.
+    #   * A free service spins down after 15 minutes without inbound traffic,
+    #     and the scheduler is inside that process - so ingestion stops with it
+    #     and resumes about a minute after the next visitor arrives.
+    #
+    # It still serves, because everything the site reads is in the seed and
+    # generate_predictions computes from local data alone, needing no provider.
+    # What it cannot do is ACCUMULATE across a restart. The seed is the floor,
+    # and scripts/build_seed_db.py is how you raise it.
+    #
+    # To buy durability back, change this one line to `starter` and restore the
+    # disk block below. That is the only difference between the two.
+    plan: free
+
+    # numInstances is deliberately absent: free services do not scale, and one
+    # instance is the only safe number anyway. Four processes share one SQLite
+    # file in WAL mode, and WAL coordinates writers within a host, not across
+    # them - a second instance corrupts the database rather than merely
+    # contending for it. Restoring `plan: starter` should restore
+    # `numInstances: 1` with it.
+
+    # /ready, not /health. It waits for the ~100s cache warm-up, so Render only
+    # routes traffic once a request will return promptly instead of sitting for
+    # 70 seconds on /features. See app/readiness.py for why gating LIVENESS on
+    # the same signal would restart the process forever.
+    healthCheckPath: /api/v1/ready
+
+    # No disk block. A free service cannot have one, and a blueprint that asks
+    # for a disk it may not have fails to apply at all. Restore this alongside
+    # `plan: starter`:
+    #
+    #   disk:
+    #     name: footballdata
+    #     mountPath: /var/data
+    #     sizeGB: 3
+
+    envVars:
+      # In a container the default 127.0.0.1 means the app only listens to
+      # itself, so Render's health check gets connection-refused and the deploy
+      # fails with no obvious cause.
+      - key: WEB_HOST
+        value: 0.0.0.0
+
+      # FOOTBALL_DB_PATH is deliberately UNSET on free. It exists to move the
+      # database onto a mounted disk, and there is no disk here - pointing it
+      # at /var/data on a free instance names a directory nothing mounted, so
+      # the database would be created somewhere that is neither durable nor
+      # where anything expects it. Unset, core/db.py puts it in the repo root,
+      # which is writable and is exactly as durable as everything else on a
+      # free instance: not at all, but consistently so.
+      #
+      # Restore this alongside `plan: starter` and the disk block, where it is
+      # NOT optional - without it a deploy resets the database while data/
+      # survives, and the site comes back up healthy and empty.
+      #
+      #   - key: FOOTBALL_DB_PATH
+      #     value: /var/data/football.db
+
+      # Training is refused on this instance rather than attempted and failed.
+      # The feature matrix is 220,000 x 96 - about 170MB before scikit-learn
+      # copies it during the fit - which does not fit beside the web tier and
+      # the scheduler in the memory a free instance has. The 30 committed
+      # artifacts serve instead, and main.py::_models_are_current() already
+      # skips training when they match the current feature set; this makes the
+      # refusal explicit so a feature-set change degrades to "older models"
+      # instead of an out-of-memory kill on every boot.
+      - key: BOOTSTRAP_TRAIN
+        value: "0"
+
+      # Fixture times are compared against local dates; a container defaulting
+      # to UTC shifts what counts as "today" across a 14-day window.
+      - key: TZ
+        value: Africa/Johannesburg
+
+      - key: ENVIRONMENT
+        value: production
+
+      # PORT is deliberately absent - Render injects it and app/serve.py already
+      # prefers it over WEB_PORT. Setting it by hand risks binding to a port
+      # nothing routes to.
+
+      # Every provider key. sync:false means Render prompts for the value and
+      # stores it as a secret rather than reading it from this file - no key
+      # belongs in a committed repo (CLAUDE.md).
+      - key: BZZOIRO_API_KEY
+        sync: false
+      - key: BZZOIRO_API_KEY_2
+        sync: false
+      - key: BZZOIRO_API_KEY_3
+        sync: false
+      - key: BZZOIRO_API_KEY_4
+        sync: false
+      - key: FOOTBALL_DATA_API_TOKEN
+        sync: false
+      - key: FOOTBALL_DATA_API_TOKEN_2
+        sync: false
+      - key: API_FOOTBALL_KEY
+        sync: false
+      - key: API_FOOTBALL_KEY_2
+        sync: false
+      - key: ODDS_API_IO_KEY
+        sync: false
+      - key: ODDS_API_IO_KEY_2
+        sync: false
+      - key: ODDS_API_IO_KEY_3
+        sync: false
+      - key: ODDS_API_IO_KEY_4
+        sync: false
+      - key: ODDSAPI_IO_KEY
+        sync: false
+      - key: ODDSAPI_IO_KEY_2
+        sync: false
+      - key: ODDSAPI_IO_KEY_3
+        sync: false
+      - key: ODDSAPI_IO_KEY_4
+        sync: false
+      - key: THESPORTSDB_KEY
+        sync: false
+      - key: OPENLIGADB_KEY
+        sync: false
+      - key: SPORTSDATAIO_KEY
+        sync: false
+      - key: MISTRAL_API_KEY
+        sync: false
+      - key: MISTRAL_API_KEY_2
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY_2
+        sync: false
+      - key: PERPLEXITY_API_KEY
+        sync: false
+      - key: EXA_AI_SEARCH_KEY
+        sync: false
+      - key: EXA_AI_SEARCH_KEY_2
+        sync: false
+      - key: TAVILY_API_KEY
+        sync: false
+      - key: TAVILY_API_KEY_2
+        sync: false
+      - key: SERPSTACK_API_KEY
+        sync: false
+      - key: SERPAPI_KEY
+        sync: false
+      - key: FIRECRAWL_API_KEY
+        sync: false
+      - key: SPORTSRC_API_KEY
+        sync: false
+      - key: NEWSAPI_KEY
+        sync: false
+      - key: GNEWS_API_KEY
+        sync: false
+      - key: CURRENTSAPI_KEY
+        sync: false
+      - key: NEWSDATA_IO_KEY
+        sync: false
+      - key: KAGGLE_API_TOKEN
+        sync: false

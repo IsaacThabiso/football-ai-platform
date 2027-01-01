@@ -1,0 +1,25 @@
+# docker compose up -d
+#
+# `restart: unless-stopped` is the ONLY supervision above main.py. Nothing is
+# registered with the host operating system - no cron, no scheduled task - so
+# this behaves the same wherever it runs.
+services:
+  football-ai:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    volumes:
+      # football.db, the football-data.co.uk season cache and the trained model
+      # artifacts. Without this a redeploy starts from an empty database and
+      # re-downloads ~200MB of CSVs.
+      - ./data:/app/data
+      - ./football.db:/app/football.db
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/v1/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 90s
+      retries: 3

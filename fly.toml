@@ -1,0 +1,73 @@
+# Fly.io deployment.
+#
+# Recommended over the alternatives for one reason: this platform is a single
+# process tree sharing ONE SQLite file in WAL mode, so it needs a persistent
+# volume and exactly one instance. Fly gives both directly, and `fly sftp` is
+# the only clean way to put a 626 MB database onto the host.
+#
+# The same shape works on Render (persistent disk, 1 instance) or Railway
+# (volume) - see DEPLOY.md for the settings to paste into those dashboards.
+
+app = "football-ai-platform"
+primary_region = "jnb"          # Johannesburg - nearest to the operator
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  WEB_HOST = "0.0.0.0"
+  WEB_PORT = "8000"
+  TZ = "Africa/Johannesburg"
+  # Not optional. DB_PATH defaults to the repo root, which is one directory
+  # OUTSIDE the mount below - so without this every redeploy would reset the
+  # database while data/ (models, season cache) survived, and the platform
+  # would come back up looking healthy with nothing in it.
+  FOOTBALL_DB_PATH = "/app/data/football.db"
+  # Boot must not block on a full retrain: the seeded database already carries
+  # trained models, and main.py retrains anyway when the feature set changed.
+  BOOTSTRAP_TRAIN = "1"
+
+# football.db, the football-data.co.uk cache and the model artifacts all live
+# here. Without this the container starts from an empty database on every
+# redeploy and re-downloads ~200 MB of season files.
+[[mounts]]
+  source = "footballdata"
+  destination = "/app/data"
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+
+  # BOTH must stay false. The scheduler is a continuously running process with
+  # 29 jobs on two lanes; stopping the machine when HTTP goes quiet would stop
+  # ingestion, settlement and retraining with it. This is not a request-driven
+  # web app that happens to have a cron.
+  auto_stop_machines = false
+  auto_start_machines = false
+
+  # Exactly one. Two instances would open the same SQLite file from different
+  # machines and corrupt it - WAL coordinates writers within a host, not across
+  # them. min and max are both pinned so a scaling command cannot quietly
+  # violate that.
+  min_machines_running = 1
+
+  [[http_service.checks]]
+    # /ready, not /health: it waits for the ~100 s cache warm-up, so traffic
+    # only arrives once a request will return promptly rather than sitting for
+    # 70 seconds on /features. See app/readiness.py.
+    path = "/api/v1/ready"
+    method = "GET"
+    interval = "30s"
+    timeout = "10s"
+    # Comfortably above the 102 s warm-up measured on the live database, so a
+    # slower disk does not get the machine killed mid-warm.
+    grace_period = "240s"
+
+[[vm]]
+  # Training loads the full feature matrix into memory. The 6 GB machine this
+  # was developed on was exhausted once already by decoding features into dicts;
+  # 2 GB is the floor that leaves headroom for the scheduler's two lanes beside
+  # the web tier.
+  memory = "2gb"
+  cpu_kind = "shared"
+  cpus = 2

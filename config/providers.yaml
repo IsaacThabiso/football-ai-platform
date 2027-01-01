@@ -1,0 +1,592 @@
+# Provider capability + rate-limit registry. core/provider_registry.py loads this.
+# capabilities vocabulary: fixtures, results, standings, top_scorers, team_info, h2h,
+#   odds, corners, stats_detailed, player_stats, squads, injuries, transfers, coaches,
+#   venues, live_scores, xg, predictions_builtin, llm_narrative, web_search, news,
+#   reference_info, leagues
+#
+# fallback_env_keys (optional, per provider): additional .env variable names holding
+# extra keys for the SAME provider/account tier (e.g. multiple free-tier signups).
+# core/orchestrator.py rotates through these - primary first - on an auth/rate-limit
+# shaped failure (401/403/429), before ever falling through to a different provider.
+#
+# status: active (known working / high confidence) | best_effort (trial-limited or
+#   unconfirmed, nothing depends on it) | untested (verdict comes from test_api_keys.py)
+#   | not_configured (no key present, user action required) | planned
+#
+# HARD RULE (enforced in core/provider_registry.py, not just here): providers whose
+# only capabilities are llm_narrative/web_search/news/reference_info can never be
+# selected for a probability-bearing capability (fixtures/odds/standings/etc).
+
+providers:
+  bzzoiro:
+    display_name: "Bzzoiro Sports Data"
+    env_key: BZZOIRO_API_KEY
+    fallback_env_keys: [BZZOIRO_API_KEY_2, BZZOIRO_API_KEY_3, BZZOIRO_API_KEY_4, BZZOIRO_API_KEY_5, BZZOIRO_API_KEY_6, BZZOIRO_API_KEY_7, BZZOIRO_API_KEY_8]
+    base_url: "https://sports.bzzoiro.com"
+    auth: {type: header, name: "Authorization", prefix: "Token "}
+    capabilities: [fixtures, results, odds, corners, stats_detailed, predictions_builtin, live_scores, leagues, squads, player_stats]
+    limits: []
+    priority: 1
+    status: active
+    test_endpoint: "/api/v2/leagues/?limit=1"
+    notes: "No stated rate limit per user - primary bulk workhorse, ~30+ leagues, covers fixtures/odds/corners in one pass"
+
+  rss:
+    display_name: "RSS feeds (keyless)"
+    env_key: null
+    base_url: ""
+    auth: {}
+    capabilities: [news]
+    limits: []
+    priority: 1
+    status: active
+    notes: >
+      Keyless, unmetered football news from the feeds in config/rss_feeds.yaml.
+      Exists so team-news coverage does not stop when the metered search/news
+      keys hit their daily caps - news retrieval is what exhausts them first.
+      base_url is empty because each feed lives on a different host; the adapter
+      is passed the full url.
+
+  wikidata:
+    display_name: "Wikidata (SPARQL)"
+    env_key: null
+    base_url: "https://query.wikidata.org"
+    auth: {}
+    capabilities: [reference_info, venues]
+    limits:
+      - {window: minute, max_requests: 30}   # self-imposed; the endpoint asks for courteous use
+    priority: 1
+    status: active
+    requires_user_agent: true
+    notes: >
+      Keyless SPARQL. The only configured source for stadium COORDINATES, which
+      travel-distance and weather lookups both need and no football API here
+      supplies. Also capacity, surface and founding date. Reference data only -
+      it can never serve a probability-bearing capability.
+
+  football_data_uk:
+    display_name: "football-data.co.uk (historical CSV archive)"
+    env_key: null
+    base_url: "https://www.football-data.co.uk"
+    auth: {}
+    capabilities: [historical_csv]
+    limits: []
+    priority: 1
+    status: active
+    test_endpoint: "/mmz4281/2526/E0.csv"
+    notes: >
+      Keyless bulk archive, 22 European divisions back to 1993/94. The ONLY source
+      here with corners/cards/shots/referee before mid-2025 - Bzzoiro's per-match
+      stats start 2025-06. Whole-season CSVs, cached on disk; free for personal use.
+      Referee column is populated for English/Scottish divisions only.
+
+  football_data_org:
+    display_name: "Football-Data.org"
+    env_key: FOOTBALL_DATA_API_TOKEN
+    fallback_env_keys: [FOOTBALL_DATA_API_TOKEN_2, FOOTBALL_DATA_API_TOKEN_3, FOOTBALL_DATA_API_TOKEN_4]
+    base_url: "https://api.football-data.org/v4"
+    auth: {type: header, name: "X-Auth-Token", prefix: ""}
+    capabilities: [fixtures, results, standings, top_scorers, team_info, h2h]
+    limits:
+      - {window: minute, max_requests: 10}
+    priority: 5
+    status: active
+    test_endpoint: "/competitions"
+    notes: "Major European leagues + many national leagues, NOT 1000+. No odds/corners/cards/xG without paid add-on."
+
+  api_football:
+    display_name: "API-Football"
+    env_key: API_FOOTBALL_KEY
+    fallback_env_keys: [API_FOOTBALL_KEY_2, API_FOOTBALL_KEY_3, API_FOOTBALL_KEY_4]
+    base_url: "https://v3.football.api-sports.io"
+    auth: {type: header, name: "x-apisports-key", prefix: ""}
+    capabilities: [fixtures, results, standings, lineups, stats_detailed, player_stats, odds, injuries, transfers, h2h, squads, coaches, venues, live_scores, referee, leagues]
+    limits:
+      - {window: day, max_requests: 100}
+    priority: 10
+    status: active
+    test_endpoint: "/status"
+    notes: "Broadest claimed league coverage (1000+), but 100/day is the binding constraint. /status does not consume daily quota. Current+last season only for some leagues."
+
+  openligadb:
+    display_name: "OpenLigaDB"
+    env_key: null
+    base_url: "https://api.openligadb.de"
+    auth: {type: none}
+    capabilities: [fixtures, results, top_scorers]
+    league_restriction: ["DE_BUNDESLIGA", "DE_2BUNDESLIGA", "DE_3LIGA"]
+    limits:
+      - {window: minute, max_requests: 60}   # self-imposed conservative cap, fair-use terms unspecified
+    priority: 2
+    status: active
+    test_endpoint: "/getavailableleagues"
+    notes: "Keyless. German leagues only (Bundesliga, 2. Bundesliga, 3. Liga)."
+
+  thesportsdb:
+    display_name: "TheSportsDB"
+    env_key: THESPORTSDB_KEY
+    fallback_env_keys: [THESPORTSDB_KEY_2, THESPORTSDB_KEY_3, THESPORTSDB_KEY_4]
+    base_url: "https://www.thesportsdb.com/api/v1/json"
+    auth: {type: path_segment}
+    capabilities: [fixtures, results, squads, team_info]
+    limits:
+      - {window: hour, max_requests: 100}
+    priority: 20
+    status: active
+    test_endpoint: "/{key}/all_leagues.php"
+    notes: "123 is TheSportsDB's public test key, already in .env."
+
+  the_odds_api:
+    display_name: "The Odds API"
+    env_key: THE_ODDS_API_KEY
+    fallback_env_keys: [THE_ODDS_API_KEY_2, THE_ODDS_API_KEY_3]
+    base_url: "https://api.the-odds-api.com/v4"
+    auth: {type: query, name: apiKey}
+    capabilities: [odds]
+    limits:
+      - {window: month, max_requests: 500}
+    priority: 15
+    status: active
+    test_endpoint: "/sports"
+    notes: "Odds only, no fixtures/stats. Only last few days of odds, 1 sport at a time."
+
+  oddsapi_io:
+    display_name: "OddsPapi"
+    env_key: ODDSAPI_IO_KEY
+    fallback_env_keys: [ODDSAPI_IO_KEY_2, ODDSAPI_IO_KEY_3, ODDSAPI_IO_KEY_4, ODDSAPI_IO_KEY_5, ODDSAPI_IO_KEY_6, ODDSAPI_IO_KEY_7, ODDSAPI_IO_KEY_8]
+    base_url: "https://api.oddspapi.io"
+    auth: {type: query, name: apiKey}
+    capabilities: [odds]
+    limits:
+      - {window: month, max_requests: 250}   # per user-confirmed free-plan docs: 250 req/month
+    priority: 16
+    status: active
+    test_endpoint: "/v4/sports"
+    notes: "Real brand is 'OddsPapi' (oddspapi.io) - config previously guessed the wrong base_url (oddsapi.io, no 'p') and auth (header instead of query apiKey). Confirmed via https://oddspapi.io/us/docs: host api.oddspapi.io, apiKey query param, e.g. /v4/tournaments?sportId=10&apiKey=..."
+
+  odds_api_io:
+    display_name: "Odds-API.io"
+    env_key: ODDS_API_IO_KEY
+    fallback_env_keys: [ODDS_API_IO_KEY_2, ODDS_API_IO_KEY_3, ODDS_API_IO_KEY_4, ODDS_API_IO_KEY_5, ODDS_API_IO_KEY_6, ODDS_API_IO_KEY_7]
+    base_url: "https://api.odds-api.io/v3"
+    auth: {type: query, name: apiKey}
+    capabilities: [odds]
+    limits:
+      - {window: day, max_requests: 500}   # confirmed free-plan docs: 100/hour, 500/day, 2 recreational bookmakers
+    priority: 17
+    status: active
+    test_endpoint: "/sports"
+    notes: "Distinct service from both the_odds_api (api.the-odds-api.com) and oddsapi_io/OddsPapi (api.oddspapi.io) - similar branding, different domain and quota shape. Confirmed via https://docs.odds-api.io/: host api.odds-api.io/v3, apiKey query param, /sports needs no auth (used here as a lightweight connectivity check; the key itself is still required by other endpoints)."
+
+  rapidapi_sofascore:
+    display_name: "SofaScore (via RapidAPI)"
+    env_key: RAPIDAPI_KEY
+    fallback_env_keys: [RAPIDAPI_KEY_2, RAPIDAPI_KEY_3, RAPIDAPI_KEY_4]
+    base_url: "https://sofascore.p.rapidapi.com"
+    auth: {type: rapidapi}
+    capabilities: [corners, stats_detailed]
+    limits:
+      - {window: month, max_requests: 500}   # conservative default RapidAPI free-tier assumption
+    priority: 25
+    status: active
+    test_endpoint: "/matches/get-statistics?matchId=11352598"
+    notes: "Legacy corner-data fallback. Needs BOTH X-RapidAPI-Key and X-RapidAPI-Host headers. Corner readings must still pass the is_validated rule in core/db.py regardless of source. Test endpoint uses a placeholder matchId - 404 there still confirms auth is accepted (vs 401/403)."
+
+  entitysport:
+    display_name: "Entity Sport"
+    # ENTITYSPORT_KEY is primary and ENTITY_DEMO_KEY the fallback, not the other
+    # way round. .env has carried BOTH names for a long time with a comment
+    # claiming they were interchangeable "for compatibility" - they were not.
+    # Only ENTITY_DEMO_KEY was ever read, so a key pasted into the obvious slot
+    # was silently ignored and the provider just kept reporting "no key". Both
+    # work now, and the name that does not imply a throwaway demo credential
+    # takes precedence.
+    env_key: ENTITYSPORT_KEY
+    fallback_env_keys: [ENTITY_DEMO_KEY]
+    base_url: "https://rest.entitysport.com/v2"
+    auth: {type: query, name: token}
+    capabilities: [fixtures, standings, squads, player_stats]
+    usable_for: [historical_backfill_only]
+    limits: []
+    priority: 40
+    status: best_effort
+    test_endpoint: "/tournaments"
+    notes: "Demo key = COMPLETED tournaments only. Router must never pick this for upcoming/live fixtures. test_api_keys.py got 401 'Invalid API Token' on the current key/endpoint guess - needs manual doc lookup, not currently depended on."
+
+  sportmonks:
+    display_name: "Sportmonks"
+    env_key: SPORTMONKS_API_KEY
+    fallback_env_keys: [SPORTMONKS_API_KEY_2, SPORTMONKS_API_KEY_3, SPORTMONKS_API_KEY_4]
+    base_url: "https://api.sportmonks.com/v3/football"
+    auth: {type: query, name: api_token}
+    capabilities: [fixtures, standings, player_stats, xg, odds]
+    limits: []
+    priority: 50
+    status: best_effort
+    test_endpoint: "/leagues?per_page=1"
+    notes: "Free tier is a 14-day full-access trial then nothing - likely already expired. Nothing should depend on this."
+
+  sportsdataio:
+    display_name: "SportsDataIO"
+    env_key: SPORTSDATAIO_KEY
+    fallback_env_keys: [SPORTSDATAIO_KEY_2, SPORTSDATAIO_KEY_3, SPORTSDATAIO_KEY_4, SPORTSDATAIO_KEY_5, SPORTSDATAIO_KEY_6, SPORTSDATAIO_KEY_7, SPORTSDATAIO_KEY_8]
+    base_url: "https://api.sportsdata.io/v4/soccer"
+    auth: {type: header, name: "Ocp-Apim-Subscription-Key", prefix: ""}
+    # Only what the adapter actually implements. It previously advertised
+    # live_scores, player_stats, injuries and odds as well, none of which has a
+    # fetch_* method - every selection raised "does not implement capability",
+    # 36 a day for injuries alone.
+    capabilities: [fixtures, standings]
+    limits: []
+    priority: 55
+    status: best_effort
+    test_endpoint: "/scores/json/Competitions"
+    notes: >-
+      Trial/limited free tier, enterprise-focused. Best-effort only.
+      Both remaining capabilities need a competition_id, and there are zero
+      sportsdataio rows in league_provider_map, so nothing can route to it until
+      competitions are mapped - core/orchestrator.py now skips it rather than
+      attempting 256 impossible calls a day. Mapping its /scores/json/Competitions
+      list would make it usable.
+
+  sportsapi360:
+    display_name: "SportsAPI360"
+    env_key: SPORTSAPI360_KEY
+    fallback_env_keys: [SPORTSAPI360_KEY_2, SPORTSAPI360_KEY_3, SPORTSAPI360_KEY_4]
+    base_url: "https://api.sportsapi360.com/v1"
+    auth: {type: header, name: "X-API-Key", prefix: ""}
+    capabilities: [fixtures, standings, team_info, player_stats]
+    limits: []
+    priority: 45
+    status: best_effort
+    test_endpoint: "/leagues"
+    notes: "Tier unclear, standard football data only, no odds."
+
+  sportscore_io:
+    display_name: "Sportscore.io"
+    env_key: SPORTSCORE_IO_KEY
+    fallback_env_keys: [SPORTSCORE_IO_KEY_2, SPORTSCORE_IO_KEY_3, SPORTSCORE_IO_KEY_4]
+    base_url: "https://sportscore1.p.rapidapi.com"
+    auth: {type: header, name: "X-RapidAPI-Key", prefix: ""}
+    capabilities: [fixtures, results, live_scores]
+    limits:
+      - {window: month, max_requests: 500}
+    priority: 30
+    status: not_configured
+    test_endpoint: "/leagues"
+    notes: "NEW provider - no key in .env yet. User must sign up; test_api_keys.py reports 'no key, sign-up required' and skips."
+
+  wikipedia:
+    display_name: "Wikipedia"
+    env_key: null
+    base_url: "https://en.wikipedia.org/api/rest_v1"
+    auth: {type: none}
+    requires_user_agent: true
+    capabilities: [reference_info]
+    limits:
+      - {window: minute, max_requests: 30}   # self-imposed courtesy limit
+    priority: 1
+    status: active
+    test_endpoint: "/page/summary/Association_football"
+    notes: "Must use the official REST API with a descriptive User-Agent header, never raw HTML scraping (Wikipedia blocks bare requests)."
+
+  # --- LLM narrative/explanation only. Structurally barred from probability-bearing capabilities. ---
+  mistral:
+    display_name: "Mistral"
+    env_key: MISTRAL_API_KEY
+    fallback_env_keys: [MISTRAL_API_KEY_2, MISTRAL_API_KEY_3, MISTRAL_API_KEY_4]
+    base_url: "https://api.mistral.ai/v1"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    capabilities: [llm_narrative]
+    limits: []
+    priority: 1
+    status: active
+    test_endpoint: "/models"
+
+  openrouter:
+    display_name: "OpenRouter"
+    env_key: OPENROUTER_API_KEY
+    fallback_env_keys: [OPENROUTER_API_KEY_2, OPENROUTER_API_KEY_3, OPENROUTER_API_KEY_4]
+    base_url: "https://openrouter.ai/api/v1"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    capabilities: [llm_narrative]
+    limits: []
+    priority: 2
+    status: active
+    test_endpoint: "/models"
+    notes: "Gateway to free models: DeepSeek, Llama, Mistral, Qwen, Gemma."
+
+  groq:
+    display_name: "Groq"
+    env_key: GROQ_API_KEY
+    fallback_env_keys: [GROQ_API_KEY_2, GROQ_API_KEY_3, GROQ_API_KEY_4]
+    base_url: "https://api.groq.com/openai/v1"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    capabilities: [llm_narrative]
+    limits: []
+    priority: 3
+    status: active
+    test_endpoint: "/models"
+
+  nvidia:
+    display_name: "NVIDIA"
+    env_key: NVIDIA_API_KEY
+    fallback_env_keys: [NVIDIA_API_KEY_2, NVIDIA_API_KEY_3, NVIDIA_API_KEY_4]
+    base_url: "https://integrate.api.nvidia.com/v1"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    capabilities: [llm_narrative]
+    limits: []
+    priority: 4
+    status: active
+    test_endpoint: "/models"
+
+  gemini:
+    display_name: "Gemini"
+    env_key: GEMINI_API_KEY
+    fallback_env_keys: [GEMINI_API_KEY_2, GEMINI_API_KEY_3]
+    base_url: "https://generativelanguage.googleapis.com/v1beta"
+    auth: {type: query, name: key}
+    capabilities: [llm_narrative]
+    limits: []
+    priority: 5
+    status: active
+    test_endpoint: "/models"
+
+  perplexity:
+    display_name: "Perplexity"
+    env_key: PERPLEXITY_API_KEY
+    fallback_env_keys: [PERPLEXITY_API_KEY_2, PERPLEXITY_API_KEY_3, PERPLEXITY_API_KEY_4]
+    base_url: "https://api.perplexity.ai"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    capabilities: [llm_narrative, web_search]
+    limits: []
+    priority: 6
+    status: active
+    test_endpoint: "/chat/completions"
+    test_method: POST
+    test_body: {model: "sonar", messages: [{role: "user", content: "hi"}], max_tokens: 16}
+    notes: "Explicitly limited credits per user - always tried last, and cached narratives should never be regenerated per page view."
+
+  # --- Web search / context. Never a source of a probability. ---
+  sportsrc:
+    display_name: "SportSRC"
+    env_key: SPORTSRC_API_KEY
+    fallback_env_keys: [SPORTSRC_API_KEY_2, SPORTSRC_API_KEY_3, SPORTSRC_API_KEY_4]
+    base_url: "https://api.sportsrc.com/v2"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    capabilities: [web_search]
+    limits: []
+    # Demoted from priority 0. It outranked every working search provider
+    # while its TLS certificate fails verification, so it returned ok with an
+    # EMPTY payload and every web_search call wasted a round-trip on it first
+    # - which recorded ten leagues as having no country when nothing had
+    # actually looked. A best_effort provider must never outrank an active one.
+    priority: 90
+    status: best_effort
+    test_endpoint: "/search?q=football"
+    notes: "User labels this 'unknown football API'. test_api_keys.py got a connection failure (host unreachable) on both known base URLs - likely defunct/renamed. Not depended on."
+
+  exa:
+    display_name: "Exa AI Search"
+    env_key: EXA_AI_SEARCH_KEY
+    fallback_env_keys: [EXA_AI_SEARCH_KEY_2, EXA_AI_SEARCH_KEY_3, EXA_AI_SEARCH_KEY_4]
+    base_url: "https://api.exa.ai"
+    auth: {type: header, name: "x-api-key", prefix: ""}
+    capabilities: [web_search]
+    limits:
+      # Exa exposes no quota headers, so this is a deliberately
+      # conservative guard rather than a measured ceiling - without ANY
+      # limit the tracker cannot throttle it at all, and an unknown
+      # budget is not the same as an unlimited one.
+      - {window: month, max_requests: 900}
+    priority: 1
+    status: active
+    test_endpoint: "/search"
+    test_method: POST
+    test_body: {query: "football", type: "neural", numResults: 1}
+
+  tavily:
+    display_name: "Tavily"
+    env_key: TAVILY_API_KEY
+    fallback_env_keys: [TAVILY_API_KEY_2, TAVILY_API_KEY_3, TAVILY_API_KEY_4]
+    base_url: "https://api.tavily.com"
+    auth: {type: body, name: api_key}
+    capabilities: [web_search]
+    limits:
+      # Tavily exposes no quota headers either; same conservative guard.
+      - {window: month, max_requests: 900}
+    priority: 2
+    status: active
+    test_endpoint: "/search"
+    test_body: {query: "football"}
+
+  firecrawl:
+    display_name: "Firecrawl"
+    env_key: FIRECRAWL_API_KEY
+    fallback_env_keys: [FIRECRAWL_API_KEY_2, FIRECRAWL_API_KEY_3, FIRECRAWL_API_KEY_4]
+    base_url: "https://api.firecrawl.dev/v2"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    capabilities: [web_search]
+    limits: []
+    priority: 3
+    status: active
+    test_endpoint: "/search"
+    test_method: POST
+    test_body: {query: "football", limit: 1}
+
+  serpapi:
+    display_name: "SerpAPI"
+    env_key: SERPAPI_KEY
+    fallback_env_keys: [SERPAPI_KEY_2, SERPAPI_KEY_3]
+    base_url: "https://serpapi.com"
+    auth: {type: query, name: api_key}
+    capabilities: [web_search]
+    limits: []
+    priority: 4
+    status: active
+    test_endpoint: "/search"
+    test_params: {q: "football", engine: "google"}
+    notes: "Google search only - cannot reliably extract structured squad/lineup data."
+
+  serpstack:
+    display_name: "SerpStack"
+    env_key: SERPSTACK_API_KEY
+    fallback_env_keys: [SERPSTACK_API_KEY_2, SERPSTACK_API_KEY_3, SERPSTACK_API_KEY_4]
+    base_url: "http://api.serpstack.com"
+    auth: {type: query, name: access_key}
+    capabilities: [web_search]
+    limits:
+      # Measured live: x-quota-limit: 100, x-quota-remaining: 100. That is
+      # 100 searches per MONTH per key - by far the tightest search budget
+      # we hold, so it is deliberately last in priority order.
+      - {window: month, max_requests: 100}
+    priority: 9
+    status: active
+    test_endpoint: "/search"
+
+  sharpapi:
+    display_name: "SharpAPI"
+    env_key: SHARPAPI_KEY
+    fallback_env_keys: [SHARPAPI_KEY_2, SHARPAPI_KEY_3, SHARPAPI_KEY_4]
+    base_url: "https://sharpapi.com/api/v1"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    capabilities: [web_search]
+    limits: []
+    priority: 50
+    status: untested
+    test_endpoint: "/quota"
+    notes: "User labels this 'never tested' - verdict comes from test_api_keys.py."
+
+  # --- News headlines only ---
+  gnews:
+    display_name: "GNews"
+    env_key: GNEWS_API_KEY
+    fallback_env_keys: [GNEWS_API_KEY_2, GNEWS_API_KEY_3, GNEWS_API_KEY_4]
+    base_url: "https://gnews.io/api/v4"
+    auth: {type: query, name: token}
+    capabilities: [news]
+    limits: []
+    priority: 0
+    status: active
+    test_endpoint: "/top-headlines?category=sports&max=1"
+
+  newsapi:
+    display_name: "NewsAPI"
+    env_key: NEWSAPI_KEY
+    fallback_env_keys: [NEWSAPI_KEY_2, NEWSAPI_KEY_3, NEWSAPI_KEY_4]
+    base_url: "https://newsapi.org/v2"
+    auth: {type: header, name: "X-Api-Key", prefix: ""}
+    capabilities: [news]
+    limits:
+      - {window: day, max_requests: 100}
+    priority: 1
+    status: active
+    test_endpoint: "/top-headlines?category=sports&pageSize=1"
+
+  currentsapi:
+    display_name: "CurrentsAPI"
+    env_key: CURRENTSAPI_KEY
+    fallback_env_keys: [CURRENTSAPI_KEY_2, CURRENTSAPI_KEY_3, CURRENTSAPI_KEY_4]
+    base_url: "https://api.currentsapi.services/v1"
+    auth: {type: query, name: apiKey}
+    capabilities: [news]
+    limits:
+      # Measured live: x-ratelimit-limit 1000 with a daily reset at
+      # 00:00 UTC, plus a 60/minute burst ceiling.
+      - {window: day, max_requests: 1000}
+      - {window: minute, max_requests: 60}
+    priority: 1
+    status: active
+    test_endpoint: "/latest-news?category=sports"
+
+  newsdata_io:
+    display_name: "NewsData.io"
+    env_key: NEWSDATA_IO_KEY
+    fallback_env_keys: [NEWSDATA_IO_KEY_2, NEWSDATA_IO_KEY_3]
+    base_url: "https://newsdata.io/api/1"
+    auth: {type: query, name: apikey}
+    capabilities: [news]
+    limits:
+      # Measured live: x_api_limit_remaining 199 after one call (200/day),
+      # X-RateLimit-Limit 60 per minute.
+      - {window: day, max_requests: 200}
+      - {window: minute, max_requests: 60}
+    priority: 2
+    status: active
+    test_endpoint: "/latest?category=sports"
+    notes: "Live-verified 2026-07-30: /latest returns {status, results[]}, 10 articles for both the category and query paths. Free tier rejects `category` combined with `q` (400), so the adapter sends `q` alone when searching."
+
+  # --- Low-priority / unconfirmed relevance, kept for compatibility ---
+
+  pandascore:
+    display_name: "PandaScore (esports)"
+    env_key: PANDASCORE_API_KEY
+    fallback_env_keys: [PANDASCORE_API_KEY_2, PANDASCORE_API_KEY_3, PANDASCORE_API_KEY_4]
+    base_url: "https://api.pandascore.co"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    # ESPORTS ONLY - PandaScore's own docs say "13 major esports titles" and no
+    # association football. league_restriction is set to a value no football
+    # league can ever match, so the router cannot select it for a real fixture
+    # even though it declares fixtures/results. Registered because a key exists,
+    # and an unread key in .env is the trap ENTITYSPORT_KEY sat in for months.
+    league_restriction: ["ESPORTS_ONLY_NEVER_MATCHES_A_FOOTBALL_LEAGUE"]
+    capabilities: [fixtures, results, live_scores]
+    limits:
+      - {window: hour, max_requests: 1000}
+    priority: 99
+    status: best_effort
+    test_endpoint: "/leagues?per_page=1"
+    notes: "Esports only (LoL, CS, DotA2, Valorant). Cannot serve association football - see ingestion/providers/pandascore.py."
+
+  eden:
+    display_name: "Eden AI"
+    env_key: EDEN_API_KEY
+    fallback_env_keys: [EDEN_API_KEY_2, EDEN_API_KEY_3, EDEN_API_KEY_4]
+    base_url: "https://api.edenai.run"
+    auth: {type: header, name: "Authorization", prefix: "Bearer "}
+    # llm_narrative only. The hard rule in core/provider_registry.py keeps any
+    # llm/search/news-only provider out of probability-bearing capabilities.
+    capabilities: [llm_narrative]
+    limits: []
+    priority: 60
+    status: best_effort
+    test_endpoint: "/v2/info/provider_subfeatures"
+    notes: "Router in front of 500+ models. Key is VALID but the account has NO CREDITS - probed live, HTTP 402 'No more credits'. Works the moment the account is funded. Third narrative provider behind Mistral and Gemini, both unmetered at 0% usage, so this is redundancy not capacity."
+
+  veikkaus:
+    display_name: "Veikkaus (Finland)"
+    env_key: FINLAND_VEIKKAUS_API_KEY
+    fallback_env_keys: [FINLAND_VEIKKAUS_API_KEY_2, FINLAND_VEIKKAUS_API_KEY_3]
+    base_url: "https://www.veikkaus.fi/api/sport-open-games/v1"
+    auth: {type: header, name: "X-ESA-API-Key", prefix: ""}
+    capabilities: [odds]
+    # Finnish football only. Veikkaus prices its home market well and has no
+    # reason to be asked about anything else; letting the router try it globally
+    # would spend calls on certain misses.
+    league_restriction: ["FI_VEIKKAUSLIIGA", "FI_YKKOSLIIGA", "FI_YKKONEN", "FI_KAKKONEN"]
+    limits:
+      - {window: minute, max_requests: 30}
+    priority: 18
+    status: best_effort
+    test_endpoint: "/games/EBET/draws"
+    notes: "Direct operator odds - NOT YET WORKING. Path confirmed live (400 INVALID_VALUE on game-name, not 404), but the accepted game-name vocabulary is behind a Veikkaus account login; EBET/PITKAVETO/MONIVETO/TULOSVETO/VAKIO/VOITTAJAVETO all rejected. Odds-API.io already relays Veikkaus, so nothing depends on this. See ingestion/providers/veikkaus.py."

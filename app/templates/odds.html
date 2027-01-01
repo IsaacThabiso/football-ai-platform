@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Odds - Football AI{% endblock %}
+{% block content %}
+<h1>Odds</h1>
+<p class="muted">Live bookmaker prices for upcoming fixtures, across every market the books quote.
+Each line shows the latest price per bookmaker, best price first. For where these disagree with the
+model, see <a href="/value-bets">Value Bets</a>.</p>
+
+<form method="get" class="tabs" style="align-items:center; gap:0.75rem;">
+    <select name="league" onchange="this.form.submit()">
+        <option value="">All leagues</option>
+        {% for l in leagues %}
+        <option value="{{ l.id }}" {% if active_league == l.id|string %}selected{% endif %}>{{ l.display_name }}</option>
+        {% endfor %}
+    </select>
+    <select name="market" onchange="this.form.submit()">
+        <option value="">All markets</option>
+        {% for m in all_markets %}
+        <option value="{{ m }}" {% if active_market == m %}selected{% endif %}>{{ m }}</option>
+        {% endfor %}
+    </select>
+    <noscript><button type="submit">Filter</button></noscript>
+</form>
+
+{% if rows %}
+    {% for row in rows %}
+    <div class="card">
+        <h2 style="margin-top:0; color:var(--text);">
+            {{ row.match.home_name }} vs {{ row.match.away_name }}
+        </h2>
+        <p class="muted" style="margin-top:-0.5rem;">
+            {{ row.match.match_date[:16] }}
+            {% if row.match.league_name %}&middot; {{ row.match.league_name }}{% endif %}
+            &middot; {{ row.n_markets }} market{{ '' if row.n_markets == 1 else 's' }}
+            &middot; {{ row.n_prices }} live prices
+        </p>
+
+        {% for market in row.markets %}
+        <details {% if market.open %}open{% endif %} style="margin-bottom:0.4rem;">
+            <summary style="cursor:pointer; color:var(--accent); font-size:0.95rem; padding:0.3rem 0;">
+                {{ market.name }} <span class="muted">({{ market.n_prices }})</span>
+            </summary>
+            <table style="margin:0.35rem 0 0.75rem;">
+                <thead><tr><th>Selection</th><th>Best</th><th>All bookmakers</th></tr></thead>
+                <tbody>
+                    {% for sel in market.selections %}
+                    <tr>
+                        <td>{{ sel.name }}</td>
+                        <td><span class="badge good" title="Best available: {{ sel.best.bookmaker }}">{{ '%.2f'|format(sel.best.price) }}</span></td>
+                        <td class="muted" style="font-size:0.82rem;">
+                            {% for q in sel.quotes %}{{ q.bookmaker }} {{ '%.2f'|format(q.price) }}{% if not loop.last %} &middot; {% endif %}{% endfor %}
+                            {% if sel.n_more %} &middot; +{{ sel.n_more }} more{% endif %}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            {% if market.n_selections_hidden %}
+            <p class="muted" style="font-size:0.8rem; margin:-0.5rem 0 0.75rem;">
+                +{{ market.n_selections_hidden }} further line{{ '' if market.n_selections_hidden == 1 else 's' }} not shown.
+            </p>
+            {% endif %}
+        </details>
+        {% endfor %}
+    </div>
+    {% endfor %}
+{% else %}
+<div class="empty-state">
+    No odds for upcoming fixtures yet. Odds ingestion runs once daily at 2 AM;
+    check <a href="/admin/providers">Providers</a> for the last successful fetch.
+</div>
+{% endif %}
+{% endblock %}

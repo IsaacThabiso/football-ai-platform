@@ -1,0 +1,93 @@
+# Maps this platform's internal market keys to the (market, selection) pairs
+# bookmakers actually publish, so /value-bets can compare a model probability
+# against the right bookmaker line.
+#
+# This exists because value_bets.py looked odds up by the INTERNAL key
+# ("over_25") while the odds table stores provider vocabulary ("totals" /
+# "Over 2.5"). The two key spaces never intersected, so the lookup missed on
+# every single row and the page was structurally guaranteed to stay empty
+# regardless of how many odds were ingested (412,252 at the time).
+#
+# Every pair below was read off the live odds table, not guessed - same
+# discipline used for the Bzzoiro and OddsPapi response shapes. Markets a
+# provider does not actually publish are simply absent rather than invented:
+# OddsPapi has no corners markets at all, so corners map only to Odds-API.io.
+#
+# `devig_with` lists the OTHER selections in the same mutually-exclusive set.
+# It is required, not optional: raw bookmaker prices embed the house margin
+# (the overround), so implied probabilities across a full market sum to well
+# over 1. Comparing a calibrated model probability against a raw implied
+# probability therefore biases every edge negative by roughly the margin -
+# which is exactly what was observed before this was added (12 of the first 14
+# edges were negative). Normalizing the set back to 1 recovers the bookmaker's
+# actual probability estimate, which is the honest thing to compare against.
+#
+# Matching is case-insensitive on both market and selection (providers are
+# inconsistent: "bothteamsscore" ships "Yes"/"No" while "Both Teams To Score"
+# ships "yes"/"no").
+
+markets:
+  # --- 1X2 -------------------------------------------------------------
+  home_win:
+    - {market: "1x2", selection: "1", devig_with: ["X", "2"]}
+    - {market: "ML", selection: "home", devig_with: ["draw", "away"]}
+  draw:
+    - {market: "1x2", selection: "X", devig_with: ["1", "2"]}
+    - {market: "ML", selection: "draw", devig_with: ["home", "away"]}
+  away_win:
+    - {market: "1x2", selection: "2", devig_with: ["1", "X"]}
+    - {market: "ML", selection: "away", devig_with: ["home", "draw"]}
+
+  # --- Both teams to score ---------------------------------------------
+  btts:
+    - {market: "bothteamsscore", selection: "Yes", devig_with: ["No"]}
+    - {market: "Both Teams To Score", selection: "yes", devig_with: ["no"]}
+
+  # --- Combined match total goals --------------------------------------
+  # OddsPapi encodes the line in the selection already ("Over 2.5").
+  # Odds-API.io shipped the line as a separate "hdp" row; odds_ingestion.py
+  # now folds it into the selection the same way, so both spell it alike.
+  over_25:
+    - {market: "totals", selection: "Over 2.5", devig_with: ["Under 2.5"]}
+    - {market: "Goals Over/Under", selection: "Over 2.5", devig_with: ["Under 2.5"]}
+    - {market: "Totals", selection: "Over 2.5", devig_with: ["Under 2.5"]}
+  over_35:
+    - {market: "totals", selection: "Over 3.5", devig_with: ["Under 3.5"]}
+    - {market: "Goals Over/Under", selection: "Over 3.5", devig_with: ["Under 3.5"]}
+    - {market: "Totals", selection: "Over 3.5", devig_with: ["Under 3.5"]}
+  over_45:
+    - {market: "totals", selection: "Over 4.5", devig_with: ["Under 4.5"]}
+    - {market: "Goals Over/Under", selection: "Over 4.5", devig_with: ["Under 4.5"]}
+    - {market: "Totals", selection: "Over 4.5", devig_with: ["Under 4.5"]}
+  over_55:
+    - {market: "totals", selection: "Over 5.5", devig_with: ["Under 5.5"]}
+    - {market: "Goals Over/Under", selection: "Over 5.5", devig_with: ["Under 5.5"]}
+    - {market: "Totals", selection: "Over 5.5", devig_with: ["Under 5.5"]}
+  combined_7plus:
+    # "7+ goals" is the same event as over 6.5.
+    - {market: "totals", selection: "Over 6.5", devig_with: ["Under 6.5"]}
+    - {market: "Goals Over/Under", selection: "Over 6.5", devig_with: ["Under 6.5"]}
+    - {market: "Totals", selection: "Over 6.5", devig_with: ["Under 6.5"]}
+
+  # --- Corners ----------------------------------------------------------
+  # Only Odds-API.io publishes corner lines; OddsPapi carries none, which is
+  # why there is no "totals"-style entry here.
+  corners_95:
+    - {market: "Corners Totals", selection: "Over 9.5", devig_with: ["Under 9.5"]}
+    - {market: "Corners", selection: "Over 9.5", devig_with: ["Under 9.5"]}
+  corners_105:
+    - {market: "Corners Totals", selection: "Over 10.5", devig_with: ["Under 10.5"]}
+    - {market: "Corners", selection: "Over 10.5", devig_with: ["Under 10.5"]}
+  corners_125:
+    - {market: "Corners Totals", selection: "Over 12.5", devig_with: ["Under 12.5"]}
+    - {market: "Corners", selection: "Over 12.5", devig_with: ["Under 12.5"]}
+  corners_135:
+    - {market: "Corners Totals", selection: "Over 13.5", devig_with: ["Under 13.5"]}
+    - {market: "Corners", selection: "Over 13.5", devig_with: ["Under 13.5"]}
+  corners_145:
+    - {market: "Corners Totals", selection: "Over 14.5", devig_with: ["Under 14.5"]}
+    - {market: "Corners", selection: "Over 14.5", devig_with: ["Under 14.5"]}
+
+# Markets with NO bookmaker equivalent, listed explicitly so /value-bets can
+# report them as "no market to compare" rather than silently dropping them:
+#   combined_10plus, team_5plus, team_7plus, team_10plus, both_10plus
