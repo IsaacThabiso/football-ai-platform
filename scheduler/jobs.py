@@ -1177,3 +1177,105 @@ def _settle_goalscorer_predictions() -> int:
     if settled:
         logger.info("settled %d goalscorer prediction(s)", settled)
     return settled
+
+# --- Next-to-Score live job: 60s cadence, hard 45s budget ---
+def next_goal_live(db_path="football.db", run_timeout=45):
+    import time, json as _json, sqlite3 as _sq
+    from models.next_goal import predict as _predict
+    t0 = time.time()
+    con = _sq.connect(db_path, timeout=30.0); con.row_factory = _sq.Row
+    sql = """
+    SELECT m.id AS event_id,
+           COALESCE(ls.minute, 45) AS minute,
+           COALESCE(ls.home_score, 0) AS home_score,
+           COALESCE(ls.away_score, 0) AS away_score,
+           COALESCE(ms.shots_home,0) AS shots_home,
+           COALESCE(ms.shots_away,0) AS shots_away,
+           COALESCE(ms.shots_on_target_home,0) AS shots_on_target_home,
+           COALESCE(ms.shots_on_target_away,0) AS shots_on_target_away,
+           COALESCE(ms.red_cards_home,0) AS red_cards_home,
+           COALESCE(ms.red_cards_away,0) AS red_cards_away,
+           COALESCE(ms.possession_home,50) AS possession_home,
+           COALESCE(ms.expected_goals_home,0) AS expected_goals_home,
+           COALESCE(ms.expected_goals_away,0) AS expected_goals_away
+    FROM live_scores ls
+    JOIN matches m ON m.id = ls.match_id
+    LEFT JOIN match_stats ms ON ms.match_id = m.id
+    WHERE UPPER(ls.status) = 'LIVE'
+    """
+    rows = con.execute(sql).fetchall()
+    wrote = 0
+    for r in rows:
+        if time.time() - t0 > run_timeout:
+            break
+        f = dict(r); p = _predict(f)
+        try:
+            con.execute("""INSERT OR IGNORE INTO next_goal_calls
+                (event_id, minute, call, p_home, p_away, p_nobody, evidence,
+                 home_score_at_call, away_score_at_call)
+                VALUES (?,?,?,?,?,?,?,?,?)""",
+                (f["event_id"], f["minute"], p["call"],
+                 p["probs"]["home"], p["probs"]["away"], p["probs"]["nobody"],
+                 _json.dumps({"sot": f"{f['shots_on_target_home']}-{f['shots_on_target_away']}",
+                              "shots": f"{f['shots_home']}-{f['shots_away']}",
+                              "momentum": p["momentum"]}),
+                 f["home_score"], f["away_score"]))
+            wrote += 1
+        except Exception as e:
+            print("ngc insert err", e)
+    con.commit()
+    return {"wrote": wrote, "elapsed": round(time.time()-t0, 1)}
+
+def settle_next_goal_calls(db_path="football.db"):
+    from models.next_goal import settle_pending
+    return settle_pending(db_path)
+
+
+# --- Next-to-Score Pre-match Job (runs every 30 mins) ---
+def next_goal_prematch(db_path="football.db"):
+    import time, sqlite3 as _sq
+    from models.next_goal import predict_prematch, agent_predict
+    t0 = time.time()
+    con = _sq.connect(db_path, timeout=30.0); con.row_factory = _sq.Row
+    
+    sql = """
+    SELECT id AS event_id
+    FROM matches
+    WHERE UPPER(status) NOT IN ('FINISHED', 'FT', 'AET', 'PEN', 'ENDED', 'CANCELLED', 'POSTPONED')
+      AND datetime(match_date) > datetime('now')
+      AND datetime(match_date) < datetime('now', '+7 days')
+    """
+    rows = con.execute(sql).fetchall()
+    wrote = 0
+    
+    for r in rows:
+        if time.time() - t0 > 45: break
+        event_id = r["event_id"]
+        
+        hp, ap = 0.40, 0.35
+        preds = con.execute("SELECT * FROM predictions WHERE match_id=?", (event_id,)).fetchall()
+        for p in preds:
+            row_vals = [str(v).lower() for v in p if v is not None]
+            if 'home_win' in row_vals:
+                for v in p:
+                    if isinstance(v, float): hp = v; break
+            elif 'away_win' in row_vals:
+                for v in p:
+                    if isinstance(v, float): ap = v; break
+        
+        if hp > 1.0: hp /= 100.0
+        if ap > 1.0: ap /= 100.0
+
+        p_model = predict_prematch(home_prob=hp, away_prob=ap)
+        agent = agent_predict({"home_prob": hp, "away_prob": ap}, p_model["probs"], is_prematch=True)
+        
+        exists = con.execute("SELECT 1 FROM next_goal_calls WHERE event_id=? AND is_prematch=1", (event_id,)).fetchone()
+        if not exists:
+            con.execute("""INSERT INTO next_goal_calls
+                (event_id, minute, call, p_home, p_away, p_nobody, is_prematch, agent_call, agent_reasoning)
+                VALUES (?, 0, ?, ?, ?, ?, 1, ?, ?)""",
+                (event_id, p_model["call"], p_model["probs"]["home"], p_model["probs"]["away"], p_model["probs"]["nobody"], agent["agent_call"], agent["agent_reasoning"]))
+            wrote += 1
+            
+    con.commit()
+    return {"wrote": wrote, "elapsed": round(time.time()-t0, 1)}

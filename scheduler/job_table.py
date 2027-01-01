@@ -118,6 +118,14 @@ JOBS: tuple[Job, ...] = (
     Job("ingest_corners", jobs.job_ingest_corners,
         IntervalTrigger(minutes=45), max_runtime=40 * MINUTE, expected_interval=45 * MINUTE,
         lane=BULK_LANE),
+    # Next-to-Score: lightweight, runs every minute. Hard 45s timeout.
+    Job("next_goal_live", jobs.next_goal_live,
+        IntervalTrigger(seconds=60), max_runtime=45, expected_interval=60,
+        lane=BULK_LANE),
+    # Grades pending calls against the live scoreboard.
+    Job("settle_next_goal_calls", jobs.settle_next_goal_calls,
+        IntervalTrigger(seconds=60), max_runtime=30, expected_interval=60,
+        lane=BULK_LANE),
     # Was measured at 5.5 minutes over 418 fixtures. It grew with the window,
     # not with the budget: at 799 fixtures and ~4.2s each it needed ~55 minutes,
     # so it was killed at 45 on three consecutive runs, each time leaving an

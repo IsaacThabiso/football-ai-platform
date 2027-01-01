@@ -45,6 +45,14 @@ def create_app() -> Flask:
     app.register_blueprint(star_predictions_bp)
     app.register_blueprint(api_bp)
 
+    from app.routes.next_goal import bp as next_goal_bp
+    app.register_blueprint(next_goal_bp)
+
+    @app.get("/next-goal")
+    def next_goal_board():
+        from flask import render_template
+        return render_template("next_goal.html")
+
     # Warm the two expensive caches off the request path, and hold READINESS
     # until they finish - /features costs ~53 seconds cold and /leagues ~16, and
     # a load balancer that routes to this process before then gets a 70-second

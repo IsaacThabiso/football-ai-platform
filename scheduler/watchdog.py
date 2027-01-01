@@ -71,7 +71,7 @@ WEB_LOCK_PATH = ROOT / "web.lock"
 # which would look like a permanently unhealthy web tier and restart it forever.
 # Always 127.0.0.1 regardless of WEB_HOST: this is a loopback check from inside
 # the same container, not a public probe.
-_WEB_PORT = os.environ.get("PORT") or os.environ.get("WEB_PORT") or "8000"
+_WEB_PORT = os.environ.get("PORT") or os.environ.get("WEB_PORT") or "8010"
 WEB_HEALTH_URL = os.environ.get("WEB_HEALTH_URL", f"http://127.0.0.1:{_WEB_PORT}/api/v1/health")
 WEB_HEALTH_TIMEOUT_SECONDS = 10
 
